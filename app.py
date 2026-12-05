@@ -31,6 +31,33 @@ st.markdown(
             background: #FFF6EE !important;
             color: {NAVY} !important;
         }}
+        /* 메인 화면의 모든 라벨·제목·캡션 글씨를 진한 네이비(#0F172A)로 강제 고정 */
+        [data-testid="stAppViewContainer"] label,
+        [data-testid="stAppViewContainer"] label p,
+        [data-testid="stAppViewContainer"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stAppViewContainer"] .stCaption,
+        [data-testid="stAppViewContainer"] .stCaption p,
+        [data-testid="stAppViewContainer"] h1,
+        [data-testid="stAppViewContainer"] h2,
+        [data-testid="stAppViewContainer"] h3,
+        [data-testid="stAppViewContainer"] h4 {{
+            color: {NAVY} !important;
+            font-weight: 700 !important;
+            opacity: 1 !important;
+        }}
+        /* 입력창(TextInput, NumberInput)은 짙은 네이비 배경에 흰 글씨로 명확히 대비 */
+        [data-testid="stAppViewContainer"] input {{
+            background-color: #1E293B !important;
+            color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+            font-weight: 600 !important;
+        }}
+        [data-testid="stAppViewContainer"] input::placeholder {{
+            color: #CBD5E1 !important;
+            -webkit-text-fill-color: #CBD5E1 !important;
+            opacity: 1 !important;
+        }}
+
         [data-testid="stSidebar"] {{
             background-color: #1E293B !important;
         }}
@@ -39,10 +66,12 @@ st.markdown(
         [data-testid="stSidebar"] h3,
         [data-testid="stSidebar"] h4,
         [data-testid="stSidebar"] label,
+        [data-testid="stSidebar"] label p,
         [data-testid="stSidebar"] p,
         [data-testid="stSidebar"] span {{
             color: #F8FAFC !important;
         }}
+
         .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {{
             background-color: #0F172A !important;
             color: #FFFFFF !important;
@@ -57,7 +86,7 @@ st.markdown(
         }}
 
         [data-testid="stForm"] {{
-            background: #FFFFFF;
+            background: #FFFFFF !important;
             border: 1.5px solid #FDBA74 !important;
             border-radius: 12px !important;
             padding: 16px !important;
@@ -77,6 +106,7 @@ st.markdown(
             align-items: center;
             border-bottom: 1px solid rgba(255,255,255,0.35);
             padding-bottom: 8px;
+            gap: 8px;
         }}
         .ppt-brand {{
             font-size: 0.85rem;
@@ -85,6 +115,7 @@ st.markdown(
             background: rgba(15, 23, 42, 0.35);
             padding: 4px 12px;
             border-radius: 6px;
+            white-space: nowrap;
         }}
         .ppt-title {{
             font-size: 1.35rem;
@@ -96,6 +127,7 @@ st.markdown(
             font-size: 0.82rem;
             font-weight: 700;
             color: #FFFFFF !important;
+            white-space: nowrap;
         }}
         .ppt-slide-sub {{
             background: #FFFFFF;
@@ -110,6 +142,7 @@ st.markdown(
         .wm-table-wrap {{
             width: 100%;
             overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
             background: #FFFFFF;
             border-radius: 12px;
             border: 1.5px solid #FDBA74;
@@ -118,7 +151,7 @@ st.markdown(
         }}
         table.wm-table {{
             width: 100%;
-            min-width: 920px;
+            min-width: 820px;
             table-layout: fixed;
             border-collapse: collapse;
             font-size: 0.9rem;
@@ -185,6 +218,20 @@ st.markdown(
             margin-top: 3px;
         }}
 
+        /* 모바일 화면 대응 (아이폰/안드로이드) */
+        @media (max-width: 768px) {{
+            .ppt-slide {{
+                padding: 14px 16px;
+                margin: 14px 0 10px 0;
+            }}
+            .ppt-title {{
+                font-size: 1.1rem;
+            }}
+            .kpi-grid {{
+                grid-template-columns: repeat(2, minmax(140px, 1fr));
+            }}
+        }}
+
         @media print {{
             @page {{ size: landscape; margin: 8mm; }}
             [data-testid="stSidebar"], .no-print, [data-testid="stForm"], button {{
@@ -237,14 +284,12 @@ def render_wm_table(df: pd.DataFrame, col_widths: list[str] | None = None):
 
 
 def normalize_holdings_df(raw_list: list[dict]) -> pd.DataFrame:
-    """자동 순번(No.) 부여 및 [순번, 종목코드, 매입가, 보유수량, 삭제] 구조로 정렬"""
     cleaned = []
     for item in raw_list:
         code = str(item.get("종목코드") or "").strip().upper()
         if not code or bool(item.get("삭제", False)):
             continue
         buy_p = float(item.get("매입가") or 0.0)
-        # 기존 설정파일에 '수량'이 없으면 0으로 안전 전환
         qty_val = item.get("보유수량", item.get("수량", 0))
         cleaned.append(
             {
@@ -264,7 +309,6 @@ def load_portfolio_config():
         try:
             with open(PORTFOLIO_FILE, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-            # 구버전(편입비중 방식) 파일이면 수량 기본 샘플로 마이그레이션
             holdings = cfg.get("holdings", [])
             if holdings and "보유수량" in holdings[0]:
                 return cfg
@@ -445,7 +489,6 @@ with st.sidebar:
         st.session_state.market_bundle = fresh
         st.success("실시간 시세·종목명·기술적 시그널 갱신 완료!")
 
-# 입력 영역 헤더 (PDF 인쇄 시 자동 제외)
 st.markdown(
     """
     <div class="ppt-slide no-print">
@@ -462,7 +505,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 1) 새 종목 빠른 추가 폼 (수량 입력 방식)
 with st.form("quick_add_form", clear_on_submit=True):
     q1, q2, q3, q4 = st.columns([2.2, 1.8, 1.8, 1.4])
     with q1:
@@ -486,7 +528,6 @@ with st.form("quick_add_form", clear_on_submit=True):
             st.session_state.editor_ver += 1
             st.rerun()
 
-# 2) 보유 종목 수량·매입가 일괄 수정/삭제 폼
 with st.form("edit_table_form"):
     edited_in_form = st.data_editor(
         st.session_state.holdings_df,
@@ -545,7 +586,6 @@ effective_buy_fx = float(buy_fx_input) if apply_fx_diff else cur_fx
 cash_usd_krw = cash_usd * cur_fx
 total_cash_krw = cash_krw + cash_usd_krw
 
-# 1차 패스: 수량 기준으로 각 종목의 정확한 매입금액(원) 및 현재평가액(원) 계산
 calc_items = []
 total_buy_amount_krw = 0.0
 total_eval_amount_krw = 0.0
@@ -607,12 +647,10 @@ for _, r in active_df.iterrows():
         }
     )
 
-# 현재 총잔고 결정 (자동 합산 모드 or 직접 입력한 현재총잔고)
 total_asset_eval = total_eval_amount_krw + total_cash_krw
 current_total_balance = total_asset_eval if use_auto_total else manual_total_balance
 denom_balance = current_total_balance if current_total_balance > 0 else max(total_asset_eval, 1.0)
 
-# 2차 패스: 총 현재 잔고 대비 매입비중·현재비중 자동 산출 및 표 1/2/3 데이터 생성
 rows_table1 = []
 rows_table2_us = []
 rows_table3_kr = []
@@ -684,7 +722,6 @@ if sp_hist is not None and not sp_hist.empty and "Close" in sp_hist.columns:
     if len(sp_close) >= 2:
         sp_ret_1y = (float(sp_close.iloc[-1]) / float(sp_close.iloc[0]) - 1.0) * 100.0
 
-# 총 수익률: 투입 원금(주식매입총액 + 보유현금) 대비 현재 총평가액 수익률
 invested_principal_total = total_buy_amount_krw + total_cash_krw
 total_portfolio_ret_pct = (
     ((total_asset_eval - invested_principal_total) / invested_principal_total * 100.0)
@@ -707,7 +744,6 @@ df1_out = pd.DataFrame(rows_table1)
 df2_out = pd.DataFrame(rows_table2_us)
 df3_out = pd.DataFrame(rows_table3_kr)
 
-# 액션 바
 act0, act1, act2, act3, act4 = st.columns([1.4, 1.8, 1, 1, 1])
 with act0:
     if st.button("💾 08:00 자동갱신 목록 저장", use_container_width=True):
@@ -760,7 +796,6 @@ with act4:
         use_container_width=True,
     )
 
-# REPORT 01: 표 1 및 하단 KPI 카드
 st.markdown(
     f"""
     <div class="ppt-slide">
@@ -821,7 +856,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# REPORT 02: 표 2(미국주식) & 표 3(국내주식 — 사모펀드 제거 & Investing.com 기술적 매매시그널 추가)
 st.markdown(
     """
     <div class="ppt-slide">
@@ -850,7 +884,6 @@ if not df3_out.empty:
 else:
     st.info("등록된 국내 주식이 없습니다.")
 
-# REPORT 03: 종목별 개별 1년 주가 차트
 st.markdown(
     """
     <div class="ppt-slide">
@@ -920,7 +953,6 @@ if chart_items:
                     )
                     st.plotly_chart(fig_ind, use_container_width=True)
 
-# REPORT 04: 내 랩 누적 수익률 vs S&P 500 비교 차트 (수량 기반 평가비중 가중)
 st.markdown(
     """
     <div class="ppt-slide">
