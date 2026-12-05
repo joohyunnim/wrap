@@ -2,7 +2,6 @@ name: Daily 08:00 KST WRAP Market Cache Update
 
 on:
   schedule:
-    # UTC 23:00 = 한국시간(KST) 다음날 오전 08:00 (월~금 장전 업데이트)
     - cron: '0 23 * * 0-4'
   workflow_dispatch:
 
