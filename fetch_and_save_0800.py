@@ -1,13 +1,20 @@
 import json
 import os
+import re
 from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
+import requests
+from bs4 import BeautifulSoup
 import yfinance as yf
 
 CACHE_DIR = "data"
 CACHE_FILE = os.path.join(CACHE_DIR, "daily_0800_cache.json")
 PORTFOLIO_FILE = os.path.join(CACHE_DIR, "portfolio_config.json")
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+}
 
 
 def is_korean_code(code: str) -> bool:
@@ -15,11 +22,83 @@ def is_korean_code(code: str) -> bool:
     return (c.isdigit() and len(c) == 6) or c.endswith(".KS") or c.endswith(".KQ")
 
 
-def to_yf_ticker(code: str) -> str:
+def clean_kr_code(code: str) -> str:
     c = code.strip().upper()
-    if c.isdigit() and len(c) == 6:
-        return f"{c}.KS"
-    return c
+    return c.split(".")[0]
+
+
+def fetch_kr_naver_info_and_flow(code6: str) -> dict:
+    """네이버 금융에서 한글 종목명 및 최근 5거래일 외국인·기관 순매수 합계 수집"""
+    result = {
+        "name": "",
+        "foreign": "수급 집계중",
+        "institution": "수급 집계중",
+        "private_fund": "사모펀드 세부 미제공(기관합계 참고)",
+    }
+    try:
+        url = f"https://finance.naver.com/item/frgn.naver?code={code6}"
+        resp = requests.get(url, headers=HEADERS, timeout=7)
+        resp.encoding = "euc-kr"
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+        # 종목명 추출
+        title_el = soup.select_one(".wrap_company h2 a")
+        if title_el and title_el.text.strip():
+            result["name"] = title_el.text.strip()
+
+        # 투자자별 매매동향 테이블 파싱 (최근 5거래일 합산)
+        tables = soup.select("table.type2")
+        inst_list = []
+        frgn_list = []
+
+        for tbl in tables:
+            rows = tbl.select("tr")
+            for r in rows:
+                cols = [td.get_text(strip=True) for td in r.select("td")]
+                # 날짜 형식이 있는 행만 추출 (예: 2026.12.04)
+                if len(cols) >= 7 and re.match(r"^\d{4}\.\d{2}\.\d{2}$", cols[0]):
+                    inst_raw = cols[5].replace(",", "").replace("+", "")
+                    frgn_raw = cols[6].replace(",", "").replace("+", "")
+                    try:
+                        inst_list.append(int(inst_raw))
+                        frgn_list.append(int(frgn_raw))
+                    except ValueError:
+                        continue
+                if len(inst_list) >= 5:
+                    break
+            if len(inst_list) >= 5:
+                break
+
+        if inst_list and frgn_list:
+            inst_sum = sum(inst_list)
+            frgn_sum = sum(frgn_list)
+
+            def fmt_flow(val: int) -> str:
+                if val > 0:
+                    return f"순매수 우위 (5일 +{val:,}주)"
+                elif val < 0:
+                    return f"순매도 우위 (5일 {val:,}주)"
+                return "수급 보합 (0주)"
+
+            result["institution"] = fmt_flow(inst_sum)
+            result["foreign"] = fmt_flow(frgn_sum)
+    except Exception:
+        pass
+    return result
+
+
+def download_stock_df(code: str, start_dt: datetime, end_dt: datetime):
+    """국내 6자리 코드는 코스피(.KS) 시도 후 비어있으면 코스닥(.KQ) 자동 재시도"""
+    c = code.strip().upper()
+    candidates = [f"{c}.KS", f"{c}.KQ"] if (c.isdigit() and len(c) == 6) else [c]
+
+    for yf_t in candidates:
+        df = yf.download(yf_t, start=start_dt, end=end_dt, progress=False, auto_adjust=True)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        if df is not None and not df.empty and len(df["Close"].dropna()) > 0:
+            return yf_t, df
+    return candidates[0], pd.DataFrame()
 
 
 def calc_rsi(series: pd.Series, period: int = 14) -> float:
@@ -64,6 +143,33 @@ def calc_investing_signal(hist: pd.DataFrame) -> str:
     return "매도"
 
 
+def get_us_hf_and_name(yf_ticker: str, hist: pd.DataFrame) -> tuple[str, str]:
+    """미국 주식 영문명 및 기관 보유비중 + 60일 추세 결합 헤지펀드 동향 산출"""
+    auto_name = yf_ticker
+    inst_pct = None
+    try:
+        tk = yf.Ticker(yf_ticker)
+        info = tk.info or {}
+        auto_name = info.get("shortName") or info.get("longName") or yf_ticker
+        inst_pct = info.get("heldPercentInstitutions")
+    except Exception:
+        pass
+
+    ret_60 = 0.0
+    if hist is not None and len(hist) >= 60:
+        ret_60 = (float(hist["Close"].iloc[-1]) / float(hist["Close"].iloc[-60]) - 1) * 100
+
+    inst_str = f" (기관보유 {inst_pct * 100:.1f}%)" if isinstance(inst_pct, (int, float)) else ""
+    if ret_60 > 8:
+        hf_trend = f"펀드 비중 확대·순매수{inst_str}"
+    elif ret_60 < -8:
+        hf_trend = f"펀드 비중 축소·차익실현{inst_str}"
+    else:
+        hf_trend = f"펀드 포지션 유지{inst_str}"
+
+    return auto_name, hf_trend
+
+
 def get_option_flow_summary(ticker: str) -> str:
     try:
         tk = yf.Ticker(ticker)
@@ -89,7 +195,7 @@ def calc_signal_g(hist: pd.DataFrame, hf_trend: str, opt_trend: str) -> str:
     score = 0
     if "확대" in hf_trend or "순매수" in hf_trend:
         score += 2
-    elif "축소" in hf_trend or "순매도" in hf_trend:
+    elif "축소" in hf_trend or "차익실현" in hf_trend:
         score -= 2
 
     if "콜 우위" in opt_trend:
@@ -133,37 +239,33 @@ def build_bundle(codes: list[str]) -> dict:
         c = raw_code.strip().upper()
         if not c:
             continue
-        yf_t = to_yf_ticker(c)
-        df = yf.download(yf_t, start=start_dt, end=end_dt, progress=False, auto_adjust=True)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-
-        cur_price = float(df["Close"].dropna().iloc[-1]) if (df is not None and not df.empty) else 0.0
         is_kr = is_korean_code(c)
+        yf_t, df = download_stock_df(c, start_dt, end_dt)
+        cur_price = float(df["Close"].dropna().iloc[-1]) if (df is not None and not df.empty) else 0.0
 
         if not is_kr:
+            auto_name, hf_trend = get_us_hf_and_name(yf_t, df)
             opt_trend = get_option_flow_summary(yf_t)
-            if df is not None and len(df) >= 60:
-                ret_60 = (float(df["Close"].iloc[-1]) / float(df["Close"].iloc[-60]) - 1) * 100
-                hf_trend = "펀드 비중 확대(순매수)" if ret_60 > 8 else ("펀드 비중 축소(순매도)" if ret_60 < -8 else "펀드 포지션 유지")
-            else:
-                hf_trend = "펀드 포지션 유지"
             inv_sig = calc_investing_signal(df)
             g_sig = calc_signal_g(df, hf_trend, opt_trend)
             kr_flow = {"foreign": "-", "institution": "-", "private_fund": "-"}
         else:
+            code6 = clean_kr_code(c)
+            naver_res = fetch_kr_naver_info_and_flow(code6)
+            auto_name = naver_res["name"] or c
             opt_trend = "-"
             hf_trend = "-"
             inv_sig = "-"
             g_sig = "-"
             kr_flow = {
-                "foreign": "외국인 순매수/매도 연동 필요",
-                "institution": "기관 순매수/매도 연동 필요",
-                "private_fund": "사모펀드 세부 미제공(별도확인)",
+                "foreign": naver_res["foreign"],
+                "institution": naver_res["institution"],
+                "private_fund": naver_res["private_fund"],
             }
 
         stocks[c] = {
             "yf_ticker": yf_t,
+            "auto_name": auto_name,
             "is_kr": is_kr,
             "cur_price": cur_price,
             "hist": df,
