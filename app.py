@@ -31,7 +31,6 @@ st.markdown(
             background: #FFF6EE !important;
             color: {NAVY} !important;
         }}
-        /* 사이드바 다크 배경 위 글자 선명하게 보정 */
         [data-testid="stSidebar"] {{
             background-color: #1E293B !important;
         }}
@@ -44,18 +43,25 @@ st.markdown(
         [data-testid="stSidebar"] span {{
             color: #F8FAFC !important;
         }}
-        /* 메인 영역 버튼 글자 안 보이는 현상 해결 */
-        .stButton > button, .stDownloadButton > button {{
+        .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {{
             background-color: #0F172A !important;
             color: #FFFFFF !important;
             border: 1px solid #334155 !important;
             font-weight: 700 !important;
             border-radius: 8px !important;
         }}
-        .stButton > button:hover, .stDownloadButton > button:hover {{
+        .stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {{
             background-color: {ORANGE_MAIN} !important;
             border-color: {ORANGE_MAIN} !important;
             color: #FFFFFF !important;
+        }}
+
+        [data-testid="stForm"] {{
+            background: #FFFFFF;
+            border: 1.5px solid #FDBA74 !important;
+            border-radius: 12px !important;
+            padding: 16px !important;
+            margin-bottom: 14px;
         }}
 
         .ppt-slide {{
@@ -143,6 +149,8 @@ st.markdown(
         }}
         .pos-ret {{ color: #DC2626 !important; font-weight: 800; }}
         .neg-ret {{ color: #2563EB !important; font-weight: 800; }}
+        .sig-buy {{ color: #DC2626 !important; font-weight: 800; }}
+        .sig-sell {{ color: #2563EB !important; font-weight: 800; }}
         .sub-ret {{ display: block; font-size: 0.78rem; color: #475569 !important; font-weight: 600; margin-top: 2px; }}
 
         .kpi-grid {{
@@ -179,7 +187,7 @@ st.markdown(
 
         @media print {{
             @page {{ size: landscape; margin: 8mm; }}
-            [data-testid="stSidebar"], .no-print, div[data-testid="stDataEditor"], button {{
+            [data-testid="stSidebar"], .no-print, [data-testid="stForm"], button {{
                 display: none !important;
             }}
             .ppt-slide, .wm-table-wrap, .kpi-grid {{
@@ -217,6 +225,11 @@ def render_wm_table(df: pd.DataFrame, col_widths: list[str] | None = None):
                     cls = "pos-ret"
                 elif val.startswith("-"):
                     cls = "neg-ret"
+            elif "매매시그널" in col:
+                if "매수" in val:
+                    cls = "sig-buy"
+                elif "매도" in val or "축소" in val or "경계" in val:
+                    cls = "sig-sell"
             parts.append(f"<td class='{cls}'>{val}</td>")
         parts.append("</tr>")
     parts.append("</tbody></table></div>")
@@ -224,42 +237,51 @@ def render_wm_table(df: pd.DataFrame, col_widths: list[str] | None = None):
 
 
 def normalize_holdings_df(raw_list: list[dict]) -> pd.DataFrame:
-    """입력표 컬럼을 [종목코드, 매입가, 편입비중] 3개로 엄격히 고정 (과거 잘못된 종목명 잔재 완전 차단)"""
+    """자동 순번(No.) 부여 및 [순번, 종목코드, 매입가, 보유수량, 삭제] 구조로 정렬"""
     cleaned = []
     for item in raw_list:
         code = str(item.get("종목코드") or "").strip().upper()
-        if not code:
+        if not code or bool(item.get("삭제", False)):
             continue
+        buy_p = float(item.get("매입가") or 0.0)
+        # 기존 설정파일에 '수량'이 없으면 0으로 안전 전환
+        qty_val = item.get("보유수량", item.get("수량", 0))
         cleaned.append(
             {
                 "종목코드": code,
-                "매입가": float(item.get("매입가") or 0.0),
-                "편입비중": float(item.get("편입비중") or 0.0),
+                "매입가": buy_p,
+                "보유수량": float(qty_val or 0.0),
             }
         )
-    return pd.DataFrame(cleaned, columns=["종목코드", "매입가", "편입비중"])
+    df = pd.DataFrame(cleaned, columns=["종목코드", "매입가", "보유수량"])
+    df.insert(0, "순번", range(1, len(df) + 1))
+    df["삭제"] = False
+    return df
 
 
 def load_portfolio_config():
     if os.path.exists(PORTFOLIO_FILE):
         try:
             with open(PORTFOLIO_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                cfg = json.load(f)
+            # 구버전(편입비중 방식) 파일이면 수량 기본 샘플로 마이그레이션
+            holdings = cfg.get("holdings", [])
+            if holdings and "보유수량" in holdings[0]:
+                return cfg
         except Exception:
             pass
     return {
-        "init_principal": 100_000_000.0,
-        "current_total_balance": 116_500_000.0,
+        "current_total_balance": 120_000_000.0,
         "apply_fx_diff": False,
         "buy_fx": 1415.0,
-        "cash_krw": 10_000_000.0,
+        "cash_krw": 12_000_000.0,
         "cash_usd": 5_000.0,
         "holdings": [
-            {"종목코드": "NVDA", "매입가": 120.0, "편입비중": 25.0},
-            {"종목코드": "MU", "매입가": 98.0, "편입비중": 20.0},
-            {"종목코드": "005930", "매입가": 68000.0, "편입비중": 20.0},
-            {"종목코드": "000660", "매입가": 175000.0, "편입비중": 15.0},
-            {"종목코드": "ANET", "매입가": 95.0, "편입비중": 0.0},
+            {"종목코드": "NVDA", "매입가": 120.0, "보유수량": 150.0},
+            {"종목코드": "MU", "매입가": 98.0, "보유수량": 160.0},
+            {"종목코드": "005930", "매입가": 58000.0, "보유수량": 300.0},
+            {"종목코드": "000660", "매입가": 175000.0, "보유수량": 100.0},
+            {"종목코드": "ANET", "매입가": 95.0, "보유수량": 0.0},
         ],
     }
 
@@ -271,13 +293,12 @@ def save_portfolio_config(cfg: dict):
 
 
 def load_cache(codes: list[str]):
-    """v3 스키마가 아닌 구버전 오염 캐시는 즉시 폐기하고 새로 조회"""
     if not os.path.exists(CACHE_FILE):
         return None
     try:
         with open(CACHE_FILE, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        if raw.get("schema_ver") != 3:
+        if raw.get("schema_ver") != 4:
             return None
         for c in codes:
             item = raw.get("stocks", {}).get(c.strip().upper())
@@ -296,7 +317,7 @@ def load_cache(codes: list[str]):
 
         stocks = {k: {**v, "hist": parse_df(v.get("hist"))} for k, v in raw["stocks"].items()}
         return {
-            "schema_ver": 3,
+            "schema_ver": 4,
             "updated_at": raw["updated_at"],
             "cur_fx": raw["cur_fx"],
             "fx_hist": parse_df(raw.get("fx_hist")),
@@ -365,7 +386,7 @@ def build_pptx_bytes(summary_text: str, df1: pd.DataFrame, df2: pd.DataFrame, df
     p.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
     add_df_table(s1, df1, top_in=1.85, max_rows=9)
 
-    s2 = add_orange_slide("미국 주식 수급·옵션 시그널 & 국내 주식 투자자 수급", "2/2")
+    s2 = add_orange_slide("미국 주식 수급·옵션 시그널 & 국내 주식 수급·기술적 시그널", "2/2")
     add_df_table(s2, df2, top_in=1.15, max_rows=5)
     add_df_table(s2, df3, top_in=4.35, max_rows=5)
 
@@ -375,13 +396,25 @@ def build_pptx_bytes(summary_text: str, df1: pd.DataFrame, df2: pd.DataFrame, df
 
 
 cfg = load_portfolio_config()
-if "holdings" not in st.session_state:
-    st.session_state.holdings = normalize_holdings_df(cfg["holdings"])
+if "holdings_df" not in st.session_state:
+    st.session_state.holdings_df = normalize_holdings_df(cfg["holdings"])
+if "editor_ver" not in st.session_state:
+    st.session_state.editor_ver = 0
 
 with st.sidebar:
     st.markdown("### 🍊 미래에셋증권 일산WM 설정")
-    init_principal = st.number_input("최초 편입 기준원금 (원)", min_value=1_000_000.0, value=float(cfg.get("init_principal", 100_000_000.0)), step=1_000_000.0)
-    current_total_balance = st.number_input("현재 총잔고 (원)", min_value=0.0, value=float(cfg.get("current_total_balance", 116_500_000.0)), step=1_000_000.0)
+    use_auto_total = st.checkbox(
+        "현재 총잔고 자동 합산 (주식평가액 + 현금)",
+        value=False,
+        help="체크하면 종목 평가금액과 보유 원화·달러 현금을 더한 금액을 현재 총잔고로 자동 설정합니다.",
+    )
+    manual_total_balance = st.number_input(
+        "현재 총잔고 직접 입력 (원)",
+        min_value=0.0,
+        value=float(cfg.get("current_total_balance", 120_000_000.0)),
+        step=1_000_000.0,
+        disabled=use_auto_total,
+    )
 
     st.divider()
     st.markdown("#### 💱 환율 적용 방식")
@@ -401,18 +434,18 @@ with st.sidebar:
 
     st.divider()
     st.markdown("#### 💵 보유 현금")
-    cash_krw = st.number_input("원화 현금 (원)", min_value=0.0, value=float(cfg.get("cash_krw", 10_000_000.0)), step=500_000.0)
+    cash_krw = st.number_input("원화 현금 (원)", min_value=0.0, value=float(cfg.get("cash_krw", 12_000_000.0)), step=500_000.0)
     cash_usd = st.number_input("달러 현금 ($)", min_value=0.0, value=float(cfg.get("cash_usd", 5_000.0)), step=500.0)
 
     st.divider()
     if st.button("🔄 지금 시세·수급 즉시 새로고침", use_container_width=True):
-        codes_now = [str(x).strip().upper() for x in st.session_state.holdings["종목코드"].dropna().tolist() if str(x).strip()]
+        codes_now = st.session_state.holdings_df["종목코드"].dropna().astype(str).tolist()
         fresh = build_bundle(codes_now)
         save_cache(fresh)
         st.session_state.market_bundle = fresh
-        st.success("실시간 시세·종목명·수급 갱신 완료!")
+        st.success("실시간 시세·종목명·기술적 시그널 갱신 완료!")
 
-# 입력 영역 (종목코드 / 매입가 / 편입비중 3가지만 깔끔하게 입력)
+# 입력 영역 헤더 (PDF 인쇄 시 자동 제외)
 st.markdown(
     """
     <div class="ppt-slide no-print">
@@ -422,38 +455,78 @@ st.markdown(
             <span class="ppt-no">입력창 (PDF 인쇄 시 자동 숨김)</span>
         </div>
         <div class="ppt-slide-sub">
-            [종목코드 · 매입가 · 편입비중] 3가지만 입력하면 한글 종목명과 실시간 현재가가 자동 매칭됩니다. (편입비중 0% = 관심종목)
+            [종목코드 · 매입가 · 보유수량]만 입력하면 현재 총잔고 대비 매입비중과 현재비중이 자동 계산됩니다. (보유수량 0 = 관심종목)
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-edited_df = st.data_editor(
-    st.session_state.holdings[["종목코드", "매입가", "편입비중"]],
-    num_rows="dynamic",
-    use_container_width=True,
-    column_config={
-        "종목코드": st.column_config.TextColumn("종목코드 (예: NVDA, MU, CRWV, 005930)", required=True),
-        "매입가": st.column_config.NumberColumn("매입가 ($ 또는 원)", min_value=0.0, format="%.2f", required=True),
-        "편입비중": st.column_config.NumberColumn("편입비중 (%)", min_value=0.0, max_value=100.0, format="%.2f", required=True),
-    },
-    key="holdings_editor_v3",
-)
-st.session_state.holdings = edited_df
+# 1) 새 종목 빠른 추가 폼 (수량 입력 방식)
+with st.form("quick_add_form", clear_on_submit=True):
+    q1, q2, q3, q4 = st.columns([2.2, 1.8, 1.8, 1.4])
+    with q1:
+        new_code = st.text_input("➕ 새 종목코드", placeholder="예: CRWV, MU, 005930")
+    with q2:
+        new_price = st.number_input("매입가 ($ 또는 원)", min_value=0.0, value=0.0, step=1.0, format="%.2f")
+    with q3:
+        new_qty = st.number_input("보유수량 (주 · 관심종목은 0)", min_value=0.0, value=10.0, step=1.0, format="%.2f")
+    with q4:
+        st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+        add_submitted = st.form_submit_button("➕ 종목 바로 추가", use_container_width=True)
 
-codes_list = [str(x).strip().upper() for x in edited_df["종목코드"].dropna().tolist() if str(x).strip()]
+    if add_submitted:
+        c_clean = new_code.strip().upper()
+        if not c_clean or new_price <= 0:
+            st.warning("종목코드와 0보다 큰 매입가를 입력해 주세요.")
+        else:
+            cur_records = st.session_state.holdings_df[["종목코드", "매입가", "보유수량"]].to_dict(orient="records")
+            cur_records.append({"종목코드": c_clean, "매입가": float(new_price), "보유수량": float(new_qty)})
+            st.session_state.holdings_df = normalize_holdings_df(cur_records)
+            st.session_state.editor_ver += 1
+            st.rerun()
 
-# 구버전(v3 미만) 캐시가 세션에 남아있거나 신규 종목이 추가된 경우 즉시 재조회
+# 2) 보유 종목 수량·매입가 일괄 수정/삭제 폼
+with st.form("edit_table_form"):
+    edited_in_form = st.data_editor(
+        st.session_state.holdings_df,
+        hide_index=True,
+        num_rows="fixed",
+        use_container_width=True,
+        disabled=["순번"],
+        column_config={
+            "순번": st.column_config.NumberColumn("No.", width="small"),
+            "종목코드": st.column_config.TextColumn("종목코드 (예: NVDA, MU, 005930)", required=True),
+            "매입가": st.column_config.NumberColumn("매입가 ($ 또는 원)", min_value=0.0, format="%.2f", required=True),
+            "보유수량": st.column_config.NumberColumn("보유수량 (주 · 0=관심종목)", min_value=0.0, format="%.2f", required=True),
+            "삭제": st.column_config.CheckboxColumn("삭제 선택", default=False, width="small"),
+        },
+        key=f"holdings_table_v4_{st.session_state.editor_ver}",
+    )
+    f_col1, f_col2 = st.columns([4, 1.5])
+    with f_col1:
+        st.caption("💡 표에서 매입가·보유수량을 고치거나 '삭제 선택' 체크 후 오른쪽 버튼을 한 번만 누르면 총잔고 대비 비중이 자동 재계산됩니다.")
+    with f_col2:
+        apply_edits = st.form_submit_button("✅ 수정·삭제 한 번에 반영", use_container_width=True)
+
+    if apply_edits:
+        updated_records = edited_in_form.to_dict(orient="records")
+        st.session_state.holdings_df = normalize_holdings_df(updated_records)
+        st.session_state.editor_ver += 1
+        st.rerun()
+
+active_df = st.session_state.holdings_df
+codes_list = [str(x).strip().upper() for x in active_df["종목코드"].dropna().tolist() if str(x).strip()]
+
 if (
     "market_bundle" not in st.session_state
-    or st.session_state.market_bundle.get("schema_ver") != 3
+    or st.session_state.market_bundle.get("schema_ver") != 4
 ):
     cached = load_cache(codes_list)
     if cached is not None:
         st.session_state.market_bundle = cached
     else:
-        with st.spinner("실시간 주가·한글 종목명·기관/옵션 수급을 정확하게 불러오는 중입니다..."):
+        with st.spinner("실시간 주가·한글 종목명·Investing.com 기술적 시그널을 불러오는 중입니다..."):
             fresh = build_bundle(codes_list)
             save_cache(fresh)
             st.session_state.market_bundle = fresh
@@ -461,7 +534,7 @@ if (
 bundle = st.session_state.market_bundle
 missing_codes = [c for c in codes_list if c not in bundle.get("stocks", {})]
 if missing_codes:
-    with st.spinner(f"신규 입력 종목({', '.join(missing_codes)}) 데이터를 조회 중입니다..."):
+    with st.spinner(f"신규 종목({', '.join(missing_codes)}) 실시간 시세 및 기술적 시그널 조회 중..."):
         fresh = build_bundle(codes_list)
         save_cache(fresh)
         st.session_state.market_bundle = fresh
@@ -472,101 +545,134 @@ effective_buy_fx = float(buy_fx_input) if apply_fx_diff else cur_fx
 cash_usd_krw = cash_usd * cur_fx
 total_cash_krw = cash_krw + cash_usd_krw
 
-rows_table1 = []
-rows_table2_us = []
-rows_table3_kr = []
-chart_items = []
-
+# 1차 패스: 수량 기준으로 각 종목의 정확한 매입금액(원) 및 현재평가액(원) 계산
+calc_items = []
 total_buy_amount_krw = 0.0
 total_eval_amount_krw = 0.0
 active_stock_count = 0
 
-for _, r in edited_df.iterrows():
+for _, r in active_df.iterrows():
+    no_num = int(r.get("순번") or 0)
     code = str(r.get("종목코드") or "").strip().upper()
     buy_price = float(r.get("매입가") or 0.0)
-    buy_weight = float(r.get("편입비중") or 0.0)
+    qty = float(r.get("보유수량") or 0.0)
     if not code or buy_price <= 0:
         continue
 
     info = bundle["stocks"].get(code, {})
     is_kr = info.get("is_kr", is_korean_code(code))
-    # 항상 현재 종목코드에 1:1 매칭되는 정확한 한글 종목명만 사용
     name = info.get("auto_name") or (fetch_us_korean_name(code) if not is_kr else code)
 
     cur_price = float(info.get("cur_price") or 0.0)
     if cur_price <= 0:
         cur_price = buy_price
 
-    is_watchlist = buy_weight <= 0.0
-    invested_krw = init_principal * (buy_weight / 100.0)
+    is_watchlist = qty <= 0.0
     local_ret_pct = ((cur_price - buy_price) / buy_price) * 100.0
 
     if is_kr:
-        qty = invested_krw / buy_price
-        eval_krw = qty * cur_price
+        invested_krw = buy_price * qty
+        eval_krw = cur_price * qty
         final_ret_pct = local_ret_pct
         ret_display = f"{final_ret_pct:+.2f}%"
     else:
-        invested_usd = invested_krw / effective_buy_fx
-        qty = invested_usd / buy_price
-        eval_krw = (qty * cur_price) * cur_fx
+        invested_krw = (buy_price * qty) * effective_buy_fx
+        eval_krw = (cur_price * qty) * cur_fx
         final_ret_pct = (((cur_price * cur_fx) / (buy_price * effective_buy_fx)) - 1.0) * 100.0
         if apply_fx_diff and abs(final_ret_pct - local_ret_pct) > 0.01:
             ret_display = f"{final_ret_pct:+.2f}%<span class='sub-ret'>(달러주가 {local_ret_pct:+.2f}%)</span>"
         else:
             ret_display = f"{local_ret_pct:+.2f}%"
 
-    cur_weight = (eval_krw / current_total_balance * 100.0) if (not is_watchlist and current_total_balance > 0) else 0.0
-
     if not is_watchlist:
         active_stock_count += 1
         total_buy_amount_krw += invested_krw
         total_eval_amount_krw += eval_krw
 
-    rows_table1.append(
+    calc_items.append(
         {
-            "구분": "관심종목" if is_watchlist else ("국내주식" if is_kr else "미국주식"),
-            "종목명": f"{name} ({code})",
-            "매입가": f"{buy_price:,.0f}원" if is_kr else f"${buy_price:,.2f}",
-            "매입비중": "관심(0%)" if is_watchlist else f"{buy_weight:.2f}%",
-            "현재가": f"{cur_price:,.0f}원" if is_kr else f"${cur_price:,.2f}",
-            "현재평가액": "-" if is_watchlist else f"{eval_krw:,.0f}원",
-            "현재비중": "-" if is_watchlist else f"{cur_weight:.2f}%",
-            "수익률": ret_display,
+            "no_num": no_num,
+            "code": code,
+            "name": name,
+            "is_kr": is_kr,
+            "is_watchlist": is_watchlist,
+            "buy_price": buy_price,
+            "qty": qty,
+            "cur_price": cur_price,
+            "invested_krw": invested_krw,
+            "eval_krw": eval_krw,
+            "local_ret_pct": local_ret_pct,
+            "ret_display": ret_display,
+            "info": info,
         }
     )
 
+# 현재 총잔고 결정 (자동 합산 모드 or 직접 입력한 현재총잔고)
+total_asset_eval = total_eval_amount_krw + total_cash_krw
+current_total_balance = total_asset_eval if use_auto_total else manual_total_balance
+denom_balance = current_total_balance if current_total_balance > 0 else max(total_asset_eval, 1.0)
+
+# 2차 패스: 총 현재 잔고 대비 매입비중·현재비중 자동 산출 및 표 1/2/3 데이터 생성
+rows_table1 = []
+rows_table2_us = []
+rows_table3_kr = []
+chart_items = []
+
+for it in calc_items:
+    is_w = it["is_watchlist"]
+    is_kr = it["is_kr"]
+    buy_weight_auto = (it["invested_krw"] / denom_balance * 100.0) if not is_w else 0.0
+    cur_weight_auto = (it["eval_krw"] / denom_balance * 100.0) if not is_w else 0.0
+    qty_str = "관심(0주)" if is_w else (f"{it['qty']:,.0f}주" if it["qty"].is_integer() else f"{it['qty']:,.2f}주")
+
+    rows_table1.append(
+        {
+            "No.": f"{it['no_num']}",
+            "구분": "관심종목" if is_w else ("국내주식" if is_kr else "미국주식"),
+            "종목명": f"{it['name']} ({it['code']})",
+            "보유수량": qty_str,
+            "매입가": f"{it['buy_price']:,.0f}원" if is_kr else f"${it['buy_price']:,.2f}",
+            "매입비중": "관심(0%)" if is_w else f"{buy_weight_auto:.2f}%",
+            "현재가": f"{it['cur_price']:,.0f}원" if is_kr else f"${it['cur_price']:,.2f}",
+            "현재평가액": "-" if is_w else f"{it['eval_krw']:,.0f}원",
+            "현재비중": "-" if is_w else f"{cur_weight_auto:.2f}%",
+            "수익률": it["ret_display"],
+        }
+    )
+
+    info = it["info"]
     if not is_kr:
         rows_table2_us.append(
             {
-                "종목명": f"{name} ({code})" + (" [관심]" if is_watchlist else ""),
-                "수익률": ret_display,
+                "종목명": f"{it['name']} ({it['code']})" + (" [관심]" if is_w else ""),
+                "수익률": it["ret_display"],
                 "헤지펀드·기관 수급동향": info.get("hf_trend", "-"),
                 "옵션 수급동향 (PCR·Wall)": info.get("opt_trend", "-"),
                 "매매시그널G": str(info.get("g_sig", "-")).replace("G-", ""),
-                "매매시그널I": info.get("inv_sig", "-"),
+                "매매시그널I (Investing 기술적)": info.get("inv_sig", "-"),
             }
         )
     else:
         kr_flow = info.get("kr_flow", {})
         rows_table3_kr.append(
             {
-                "종목명": f"{name} ({code})" + (" [관심]" if is_watchlist else ""),
-                "수익률": ret_display,
+                "종목명": f"{it['name']} ({it['code']})" + (" [관심]" if is_w else ""),
+                "수익률": it["ret_display"],
                 "외국인 수급 (최근5일)": kr_flow.get("foreign", "-"),
                 "기관 수급 (최근5일)": kr_flow.get("institution", "-"),
-                "사모펀드 수급 (최근5일)": kr_flow.get("private_fund", "-"),
+                "매매시그널I (Investing 기술적)": info.get("inv_sig", "중립"),
             }
         )
 
     chart_items.append(
         {
-            "code": code,
-            "name": name,
+            "code": it["code"],
+            "name": it["name"],
             "is_kr": is_kr,
-            "buy_price": buy_price,
-            "cur_price": cur_price,
-            "ret_pct": local_ret_pct,
+            "buy_price": it["buy_price"],
+            "cur_price": it["cur_price"],
+            "ret_pct": it["local_ret_pct"],
+            "eval_weight": cur_weight_auto,
             "hist": info.get("hist"),
         }
     )
@@ -578,13 +684,16 @@ if sp_hist is not None and not sp_hist.empty and "Close" in sp_hist.columns:
     if len(sp_close) >= 2:
         sp_ret_1y = (float(sp_close.iloc[-1]) / float(sp_close.iloc[0]) - 1.0) * 100.0
 
-total_asset_eval = total_eval_amount_krw + total_cash_krw
-uninvested_cash_init = max(init_principal - total_buy_amount_krw, 0.0)
-portfolio_eval_on_init = total_eval_amount_krw + uninvested_cash_init
-total_portfolio_ret_pct = ((portfolio_eval_on_init - init_principal) / init_principal * 100.0) if init_principal > 0 else 0.0
+# 총 수익률: 투입 원금(주식매입총액 + 보유현금) 대비 현재 총평가액 수익률
+invested_principal_total = total_buy_amount_krw + total_cash_krw
+total_portfolio_ret_pct = (
+    ((total_asset_eval - invested_principal_total) / invested_principal_total * 100.0)
+    if invested_principal_total > 0
+    else 0.0
+)
 
-stock_weight_pct = (total_eval_amount_krw / current_total_balance * 100.0) if current_total_balance > 0 else 0.0
-cash_weight_pct = (total_cash_krw / current_total_balance * 100.0) if current_total_balance > 0 else 0.0
+stock_weight_pct = (total_eval_amount_krw / denom_balance * 100.0)
+cash_weight_pct = (total_cash_krw / denom_balance * 100.0)
 vs_sp500_diff = total_portfolio_ret_pct - sp_ret_1y
 
 summary_line = (
@@ -604,13 +713,12 @@ with act0:
     if st.button("💾 08:00 자동갱신 목록 저장", use_container_width=True):
         save_portfolio_config(
             {
-                "init_principal": init_principal,
                 "current_total_balance": current_total_balance,
                 "apply_fx_diff": apply_fx_diff,
                 "buy_fx": buy_fx_input,
                 "cash_krw": cash_krw,
                 "cash_usd": cash_usd,
-                "holdings": edited_df.dropna(subset=["종목코드"]).to_dict(orient="records"),
+                "holdings": active_df[["종목코드", "매입가", "보유수량"]].to_dict(orient="records"),
             }
         )
         st.success("저장 완료!")
@@ -632,6 +740,7 @@ with act3:
     mail_body_txt = (
         "안녕하세요. 미래에셋증권 일산WM입니다.\n\n"
         f"[WRAP 포트폴리오 핵심 요약]\n{summary_line}\n\n"
+        f"- 기준 현재 총잔고: {denom_balance:,.0f}원\n"
         f"- 현재 원/달러 환율: {cur_fx:,.2f}원\n"
         f"- 보유 현금: 원화 {cash_krw:,.0f}원 / 달러 ${cash_usd:,.2f} ({cash_usd_krw:,.0f}원)\n"
         f"- 기준시각: {bundle['updated_at']}\n"
@@ -657,11 +766,11 @@ st.markdown(
     <div class="ppt-slide">
         <div class="ppt-header">
             <span class="ppt-brand">미래에셋증권 일산WM</span>
-            <h2 class="ppt-title">WRAP 포트폴리오 현황 · 표 1 (보유종목 및 자산배분)</h2>
+            <h2 class="ppt-title">WRAP 포트폴리오 현황 · 표 1 (수량 기반 자동 비중 산출)</h2>
             <span class="ppt-no">REPORT 01 / 04</span>
         </div>
         <div class="ppt-slide-sub">
-            현재환율: {cur_fx:,.2f}원/$ {"(매입환율 " + f"{effective_buy_fx:,.2f}원 적용)" if apply_fx_diff else "(순수 주가변동 기준)"}
+            기준 총잔고: {denom_balance:,.0f}원 · 현재환율: {cur_fx:,.2f}원/$ {"(매입환율 " + f"{effective_buy_fx:,.2f}원 적용)" if apply_fx_diff else "(순수 주가변동 기준)"}
             · 원화현금: {cash_krw:,.0f}원 · 달러현금: ${cash_usd:,.2f} ({cash_usd_krw:,.0f}원) · 업데이트: {bundle['updated_at']}
         </div>
     </div>
@@ -669,7 +778,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-render_wm_table(df1_out, ["9%", "20%", "11%", "10%", "12%", "15%", "10%", "13%"])
+render_wm_table(df1_out, ["5%", "8%", "18%", "9%", "10%", "9%", "10%", "13%", "8%", "10%"])
 
 ret_color = "#DC2626" if total_portfolio_ret_pct >= 0 else "#2563EB"
 bm_color = "#DC2626" if vs_sp500_diff >= 0 else "#2563EB"
@@ -680,12 +789,12 @@ st.markdown(
         <div class="kpi-card">
             <div class="kpi-label">총 편입 종목수</div>
             <div class="kpi-val">{active_stock_count}개</div>
-            <div class="kpi-sub">관심종목(0%) 제외</div>
+            <div class="kpi-sub">관심종목(0주) 제외</div>
         </div>
         <div class="kpi-card">
             <div class="kpi-label">주식 매입총액</div>
             <div class="kpi-val">{total_buy_amount_krw:,.0f}원</div>
-            <div class="kpi-sub">초기원금 대비 {total_buy_amount_krw / max(init_principal, 1) * 100:.1f}%</div>
+            <div class="kpi-sub">수량 × 매입가 합계</div>
         </div>
         <div class="kpi-card">
             <div class="kpi-label">주식비중 / 현금비중</div>
@@ -695,12 +804,12 @@ st.markdown(
         <div class="kpi-card">
             <div class="kpi-label">총 평가금액</div>
             <div class="kpi-val">{total_asset_eval:,.0f}원</div>
-            <div class="kpi-sub">주식 + 원화·달러현금</div>
+            <div class="kpi-sub">주식평가 + 보유현금</div>
         </div>
         <div class="kpi-card">
             <div class="kpi-label">총 수익률</div>
             <div class="kpi-val" style="color:{ret_color} !important;">{total_portfolio_ret_pct:+.2f}%</div>
-            <div class="kpi-sub">편입 포트폴리오 기준</div>
+            <div class="kpi-sub">전체 포트폴리오 기준</div>
         </div>
         <div class="kpi-card">
             <div class="kpi-label">벤치마크(S&amp;P500) 대비</div>
@@ -712,17 +821,17 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# REPORT 02: 표 2(미국주식) & 표 3(국내주식)
+# REPORT 02: 표 2(미국주식) & 표 3(국내주식 — 사모펀드 제거 & Investing.com 기술적 매매시그널 추가)
 st.markdown(
     """
     <div class="ppt-slide">
         <div class="ppt-header">
             <span class="ppt-brand">미래에셋증권 일산WM</span>
-            <h2 class="ppt-title">표 2 · 미국 주식 기관·옵션 시그널 &amp; 표 3 · 국내 주식 수급동향</h2>
+            <h2 class="ppt-title">표 2 · 미국 주식 수급·옵션 시그널 &amp; 표 3 · 국내 주식 수급·기술적 시그널</h2>
             <span class="ppt-no">REPORT 02 / 04</span>
         </div>
         <div class="ppt-slide-sub">
-            미국 주식: 기관보유율·매집강도 + 옵션 PCR·Call/Put Wall 기반 시그널  |  국내 주식: 외국인·기관·사모펀드 최근 5거래일 누적 순매수
+            미국 주식: 기관 매집강도 + 옵션 PCR·Call/Put Wall + 기술적 분석  |  국내 주식: 외국인·기관 5일 누적 순매수 + Investing.com 기술적 매매시그널
         </div>
     </div>
     """,
@@ -731,13 +840,13 @@ st.markdown(
 
 st.markdown("#### 🇺🇸 표 2 · 미국 주식 수급·옵션 동향 및 매매시그널")
 if not df2_out.empty:
-    render_wm_table(df2_out, ["16%", "10%", "25%", "25%", "14%", "10%"])
+    render_wm_table(df2_out, ["15%", "9%", "23%", "23%", "15%", "15%"])
 else:
     st.info("등록된 미국 주식이 없습니다.")
 
-st.markdown("#### 🇰🇷 표 3 · 국내 주식 외국인 · 기관 · 사모펀드 수급동향")
+st.markdown("#### 🇰🇷 표 3 · 국내 주식 외국인·기관 수급 및 기술적 매매시그널")
 if not df3_out.empty:
-    render_wm_table(df3_out, ["22%", "12%", "22%", "22%", "22%"])
+    render_wm_table(df3_out, ["20%", "12%", "22%", "22%", "24%"])
 else:
     st.info("등록된 국내 주식이 없습니다.")
 
@@ -811,7 +920,7 @@ if chart_items:
                     )
                     st.plotly_chart(fig_ind, use_container_width=True)
 
-# REPORT 04: 내 랩 누적 수익률 vs S&P 500 비교 차트
+# REPORT 04: 내 랩 누적 수익률 vs S&P 500 비교 차트 (수량 기반 평가비중 가중)
 st.markdown(
     """
     <div class="ppt-slide">
@@ -821,7 +930,7 @@ st.markdown(
             <span class="ppt-no">REPORT 04 / 04</span>
         </div>
         <div class="ppt-slide-sub">
-            편입비중 가중 기준 WRAP 포트폴리오 1년 누적 수익률(%)과 S&amp;P 500 수익률(%) 추이 비교
+            보유수량 평가비중 가중 기준 WRAP 포트폴리오 1년 누적 수익률(%)과 S&amp;P 500 수익률(%) 추이 비교
         </div>
     </div>
     """,
@@ -845,12 +954,11 @@ if sp_hist is not None and not sp_hist.empty and "Close" in sp_hist.columns:
 
 weighted_series = None
 total_w = 0.0
-for _, r in edited_df.iterrows():
-    code = str(r.get("종목코드") or "").strip().upper()
-    w = float(r.get("편입비중") or 0.0)
-    if w <= 0 or code not in bundle.get("stocks", {}):
+for item in chart_items:
+    w = item["eval_weight"]
+    if w <= 0:
         continue
-    df = bundle["stocks"][code].get("hist")
+    df = item["hist"]
     if df is not None and not df.empty and "Close" in df.columns:
         s = df["Close"].dropna()
         if len(s) > 1:
