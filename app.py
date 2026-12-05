@@ -27,15 +27,37 @@ NAVY = "#0F172A"
 st.markdown(
     f"""
     <style>
-        /* 전체 배경 및 기본 글자색 강제 고정 (다크모드 흰 글씨 번짐 완전 차단) */
         .stApp, [data-testid="stAppViewContainer"] {{
             background: #FFF6EE !important;
             color: {NAVY} !important;
         }}
-        .stMarkdown, .stText, p, span, label {{
-            color: {NAVY};
+        /* 사이드바 다크 배경 위 글자 선명하게 보정 */
+        [data-testid="stSidebar"] {{
+            background-color: #1E293B !important;
         }}
-        /* PPT 슬라이드 헤더 바 */
+        [data-testid="stSidebar"] h1,
+        [data-testid="stSidebar"] h2,
+        [data-testid="stSidebar"] h3,
+        [data-testid="stSidebar"] h4,
+        [data-testid="stSidebar"] label,
+        [data-testid="stSidebar"] p,
+        [data-testid="stSidebar"] span {{
+            color: #F8FAFC !important;
+        }}
+        /* 메인 영역 버튼 글자 안 보이는 현상 해결 */
+        .stButton > button, .stDownloadButton > button {{
+            background-color: #0F172A !important;
+            color: #FFFFFF !important;
+            border: 1px solid #334155 !important;
+            font-weight: 700 !important;
+            border-radius: 8px !important;
+        }}
+        .stButton > button:hover, .stDownloadButton > button:hover {{
+            background-color: {ORANGE_MAIN} !important;
+            border-color: {ORANGE_MAIN} !important;
+            color: #FFFFFF !important;
+        }}
+
         .ppt-slide {{
             background: linear-gradient(135deg, {ORANGE_MAIN} 0%, {ORANGE_DARK} 100%);
             border-radius: 14px;
@@ -79,7 +101,6 @@ st.markdown(
             font-weight: 700;
         }}
 
-        /* 표 크기 들쑥날쑥 방지: 고정 레이아웃 + 가로 스크롤 + 줄바꿈 제어 */
         .wm-table-wrap {{
             width: 100%;
             overflow-x: auto;
@@ -124,7 +145,6 @@ st.markdown(
         .neg-ret {{ color: #2563EB !important; font-weight: 800; }}
         .sub-ret {{ display: block; font-size: 0.78rem; color: #475569 !important; font-weight: 600; margin-top: 2px; }}
 
-        /* 하단 요약 KPI 박스 (흰 글씨 안 보이는 현상 완전 제거) */
         .kpi-grid {{
             display: grid;
             grid-template-columns: repeat(6, minmax(140px, 1fr));
@@ -203,6 +223,23 @@ def render_wm_table(df: pd.DataFrame, col_widths: list[str] | None = None):
     st.markdown("".join(parts), unsafe_allow_html=True)
 
 
+def normalize_holdings_df(raw_list: list[dict]) -> pd.DataFrame:
+    """입력표 컬럼을 [종목코드, 매입가, 편입비중] 3개로 엄격히 고정 (과거 잘못된 종목명 잔재 완전 차단)"""
+    cleaned = []
+    for item in raw_list:
+        code = str(item.get("종목코드") or "").strip().upper()
+        if not code:
+            continue
+        cleaned.append(
+            {
+                "종목코드": code,
+                "매입가": float(item.get("매입가") or 0.0),
+                "편입비중": float(item.get("편입비중") or 0.0),
+            }
+        )
+    return pd.DataFrame(cleaned, columns=["종목코드", "매입가", "편입비중"])
+
+
 def load_portfolio_config():
     if os.path.exists(PORTFOLIO_FILE):
         try:
@@ -214,15 +251,15 @@ def load_portfolio_config():
         "init_principal": 100_000_000.0,
         "current_total_balance": 116_500_000.0,
         "apply_fx_diff": False,
-        "buy_fx": 1425.0,
+        "buy_fx": 1415.0,
         "cash_krw": 10_000_000.0,
         "cash_usd": 5_000.0,
         "holdings": [
-            {"종목코드": "NVDA", "종목명": "", "매입가": 120.0, "편입비중": 25.0},
-            {"종목코드": "MU", "종목명": "", "매입가": 98.0, "편입비중": 20.0},
-            {"종목코드": "005930", "종목명": "", "매입가": 68000.0, "편입비중": 20.0},
-            {"종목코드": "000660", "종목명": "", "매입가": 175000.0, "편입비중": 15.0},
-            {"종목코드": "ANET", "종목명": "", "매입가": 95.0, "편입비중": 0.0},
+            {"종목코드": "NVDA", "매입가": 120.0, "편입비중": 25.0},
+            {"종목코드": "MU", "매입가": 98.0, "편입비중": 20.0},
+            {"종목코드": "005930", "매입가": 68000.0, "편입비중": 20.0},
+            {"종목코드": "000660", "매입가": 175000.0, "편입비중": 15.0},
+            {"종목코드": "ANET", "매입가": 95.0, "편입비중": 0.0},
         ],
     }
 
@@ -234,11 +271,14 @@ def save_portfolio_config(cfg: dict):
 
 
 def load_cache(codes: list[str]):
+    """v3 스키마가 아닌 구버전 오염 캐시는 즉시 폐기하고 새로 조회"""
     if not os.path.exists(CACHE_FILE):
         return None
     try:
         with open(CACHE_FILE, "r", encoding="utf-8") as f:
             raw = json.load(f)
+        if raw.get("schema_ver") != 3:
+            return None
         for c in codes:
             item = raw.get("stocks", {}).get(c.strip().upper())
             if not item or "auto_name" not in item:
@@ -256,6 +296,7 @@ def load_cache(codes: list[str]):
 
         stocks = {k: {**v, "hist": parse_df(v.get("hist"))} for k, v in raw["stocks"].items()}
         return {
+            "schema_ver": 3,
             "updated_at": raw["updated_at"],
             "cur_fx": raw["cur_fx"],
             "fx_hist": parse_df(raw.get("fx_hist")),
@@ -267,12 +308,7 @@ def load_cache(codes: list[str]):
 
 
 def strip_html(text: str) -> str:
-    return (
-        str(text)
-        .replace("<span class='sub-ret'>", " ")
-        .replace("</span>", "")
-        .strip()
-    )
+    return str(text).replace("<span class='sub-ret'>", " ").replace("</span>", "").strip()
 
 
 def build_pptx_bytes(summary_text: str, df1: pd.DataFrame, df2: pd.DataFrame, df3: pd.DataFrame) -> bytes:
@@ -340,7 +376,7 @@ def build_pptx_bytes(summary_text: str, df1: pd.DataFrame, df2: pd.DataFrame, df
 
 cfg = load_portfolio_config()
 if "holdings" not in st.session_state:
-    st.session_state.holdings = pd.DataFrame(cfg["holdings"])
+    st.session_state.holdings = normalize_holdings_df(cfg["holdings"])
 
 with st.sidebar:
     st.markdown("### 🍊 미래에셋증권 일산WM 설정")
@@ -350,16 +386,15 @@ with st.sidebar:
     st.divider()
     st.markdown("#### 💱 환율 적용 방식")
     use_auto_fx = st.checkbox("현재 환율 실시간 자동 반영", value=True)
-    manual_cur_fx = st.number_input("수동 현재 원/달러 환율", min_value=800.0, value=1425.0, step=5.0, disabled=use_auto_fx)
+    manual_cur_fx = st.number_input("수동 현재 원/달러 환율", min_value=800.0, value=1415.0, step=5.0, disabled=use_auto_fx)
     apply_fx_diff = st.checkbox(
         "매입 당시 환율 별도 적용 (환차손익 반영)",
         value=bool(cfg.get("apply_fx_diff", False)),
-        help="체크 해제 시 매입환율=현재환율로 계산하여 주가 상승(715$→727$)이 환율 차이 때문에 마이너스로 왜곡되지 않습니다.",
     )
     buy_fx_input = st.number_input(
         "매입 당시 원/달러 환율",
         min_value=800.0,
-        value=float(cfg.get("buy_fx", 1425.0)),
+        value=float(cfg.get("buy_fx", 1415.0)),
         step=5.0,
         disabled=not apply_fx_diff,
     )
@@ -370,14 +405,14 @@ with st.sidebar:
     cash_usd = st.number_input("달러 현금 ($)", min_value=0.0, value=float(cfg.get("cash_usd", 5_000.0)), step=500.0)
 
     st.divider()
-    if st.button("🔄 지금 시세·수급 즉시 새로고침", type="primary", use_container_width=True):
+    if st.button("🔄 지금 시세·수급 즉시 새로고침", use_container_width=True):
         codes_now = [str(x).strip().upper() for x in st.session_state.holdings["종목코드"].dropna().tolist() if str(x).strip()]
         fresh = build_bundle(codes_now)
         save_cache(fresh)
         st.session_state.market_bundle = fresh
-        st.success("최신 시세·한글종목명·수급 업데이트 완료!")
+        st.success("실시간 시세·종목명·수급 갱신 완료!")
 
-# 입력 영역 (인쇄 시 자동 제외)
+# 입력 영역 (종목코드 / 매입가 / 편입비중 3가지만 깔끔하게 입력)
 st.markdown(
     """
     <div class="ppt-slide no-print">
@@ -387,7 +422,7 @@ st.markdown(
             <span class="ppt-no">입력창 (PDF 인쇄 시 자동 숨김)</span>
         </div>
         <div class="ppt-slide-sub">
-            종목코드만 입력해도 한글 종목명(예: MU → 마이크론 테크놀로지, 005930 → 삼성전자)이 자동으로 채워집니다. (편입비중 0% = 관심종목)
+            [종목코드 · 매입가 · 편입비중] 3가지만 입력하면 한글 종목명과 실시간 현재가가 자동 매칭됩니다. (편입비중 0% = 관심종목)
         </div>
     </div>
     """,
@@ -395,46 +430,42 @@ st.markdown(
 )
 
 edited_df = st.data_editor(
-    st.session_state.holdings,
+    st.session_state.holdings[["종목코드", "매입가", "편입비중"]],
     num_rows="dynamic",
     use_container_width=True,
     column_config={
-        "종목코드": st.column_config.TextColumn("종목코드 (예: MU, NVDA, 005930)", required=True),
-        "종목명": st.column_config.TextColumn("종목명 (비워두면 한글명 자동반영)"),
+        "종목코드": st.column_config.TextColumn("종목코드 (예: NVDA, MU, CRWV, 005930)", required=True),
         "매입가": st.column_config.NumberColumn("매입가 ($ 또는 원)", min_value=0.0, format="%.2f", required=True),
         "편입비중": st.column_config.NumberColumn("편입비중 (%)", min_value=0.0, max_value=100.0, format="%.2f", required=True),
     },
-    key="holdings_editor",
+    key="holdings_editor_v3",
 )
+st.session_state.holdings = edited_df
 
 codes_list = [str(x).strip().upper() for x in edited_df["종목코드"].dropna().tolist() if str(x).strip()]
-if "market_bundle" not in st.session_state:
+
+# 구버전(v3 미만) 캐시가 세션에 남아있거나 신규 종목이 추가된 경우 즉시 재조회
+if (
+    "market_bundle" not in st.session_state
+    or st.session_state.market_bundle.get("schema_ver") != 3
+):
     cached = load_cache(codes_list)
     if cached is not None:
         st.session_state.market_bundle = cached
     else:
+        with st.spinner("실시간 주가·한글 종목명·기관/옵션 수급을 정확하게 불러오는 중입니다..."):
+            fresh = build_bundle(codes_list)
+            save_cache(fresh)
+            st.session_state.market_bundle = fresh
+
+bundle = st.session_state.market_bundle
+missing_codes = [c for c in codes_list if c not in bundle.get("stocks", {})]
+if missing_codes:
+    with st.spinner(f"신규 입력 종목({', '.join(missing_codes)}) 데이터를 조회 중입니다..."):
         fresh = build_bundle(codes_list)
         save_cache(fresh)
         st.session_state.market_bundle = fresh
-
-bundle = st.session_state.market_bundle
-
-# 새로 입력된 종목코드가 있으면 즉시 추가 조회해서 한글 종목명/시세 반영
-missing_codes = [c for c in codes_list if c not in bundle.get("stocks", {})]
-if missing_codes:
-    fresh = build_bundle(codes_list)
-    save_cache(fresh)
-    st.session_state.market_bundle = fresh
-    bundle = fresh
-
-# 입력표에서도 비어있는 종목명 자동 채워주기
-for idx, r in edited_df.iterrows():
-    c = str(r.get("종목코드") or "").strip().upper()
-    nm = str(r.get("종목명") or "").strip()
-    if c and (not nm or nm.lower() == "none" or nm == c):
-        auto_nm = bundle.get("stocks", {}).get(c, {}).get("auto_name") or (fetch_us_korean_name(c) if not is_korean_code(c) else c)
-        edited_df.at[idx, "종목명"] = auto_nm
-st.session_state.holdings = edited_df
+        bundle = fresh
 
 cur_fx = float(bundle["cur_fx"]) if use_auto_fx else float(manual_cur_fx)
 effective_buy_fx = float(buy_fx_input) if apply_fx_diff else cur_fx
@@ -452,24 +483,22 @@ active_stock_count = 0
 
 for _, r in edited_df.iterrows():
     code = str(r.get("종목코드") or "").strip().upper()
-    raw_name = str(r.get("종목명") or "").strip()
     buy_price = float(r.get("매입가") or 0.0)
     buy_weight = float(r.get("편입비중") or 0.0)
     if not code or buy_price <= 0:
         continue
 
     info = bundle["stocks"].get(code, {})
-    auto_name = info.get("auto_name") or (fetch_us_korean_name(code) if not is_korean_code(code) else code)
-    name = raw_name if (raw_name and raw_name.lower() != "none" and raw_name != code) else auto_name
     is_kr = info.get("is_kr", is_korean_code(code))
+    # 항상 현재 종목코드에 1:1 매칭되는 정확한 한글 종목명만 사용
+    name = info.get("auto_name") or (fetch_us_korean_name(code) if not is_kr else code)
+
     cur_price = float(info.get("cur_price") or 0.0)
     if cur_price <= 0:
         cur_price = buy_price
 
     is_watchlist = buy_weight <= 0.0
     invested_krw = init_principal * (buy_weight / 100.0)
-
-    # 순수 주가 수익률 (715 -> 727 이면 무조건 +1.68%)
     local_ret_pct = ((cur_price - buy_price) / buy_price) * 100.0
 
     if is_kr:
@@ -615,7 +644,7 @@ with act3:
 with act4:
     pptx_bytes = build_pptx_bytes(summary_line, df1_out, df2_out, df3_out)
     st.download_button(
-        label="PPTX 저장",
+        label="📊 PPTX 저장",
         data=pptx_bytes,
         file_name="WRAP_포트폴리오_현황_미래에셋증권_일산WM.pptx",
         mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -640,7 +669,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-render_wm_table(df1_out, ["9%", "19%", "12%", "10%", "12%", "15%", "10%", "13%"])
+render_wm_table(df1_out, ["9%", "20%", "11%", "10%", "12%", "15%", "10%", "13%"])
 
 ret_color = "#DC2626" if total_portfolio_ret_pct >= 0 else "#2563EB"
 bm_color = "#DC2626" if vs_sp500_diff >= 0 else "#2563EB"
@@ -712,7 +741,7 @@ if not df3_out.empty:
 else:
     st.info("등록된 국내 주식이 없습니다.")
 
-# REPORT 03: 종목별 개별 1년 주가 차트 (글자·숫자·매입가 선명 표시)
+# REPORT 03: 종목별 개별 1년 주가 차트
 st.markdown(
     """
     <div class="ppt-slide">
@@ -776,18 +805,8 @@ if chart_items:
                         paper_bgcolor="#FFFFFF",
                         plot_bgcolor="#FFFDFB",
                         font=dict(color=NAVY, size=12),
-                        xaxis=dict(
-                            showgrid=True,
-                            gridcolor="#E2E8F0",
-                            tickfont=dict(color=NAVY, size=11),
-                            tickformat="%y.%m",
-                        ),
-                        yaxis=dict(
-                            showgrid=True,
-                            gridcolor="#E2E8F0",
-                            tickfont=dict(color=NAVY, size=11),
-                            tickprefix=prefix,
-                        ),
+                        xaxis=dict(showgrid=True, gridcolor="#E2E8F0", tickfont=dict(color=NAVY, size=11), tickformat="%y.%m"),
+                        yaxis=dict(showgrid=True, gridcolor="#E2E8F0", tickfont=dict(color=NAVY, size=11), tickprefix=prefix),
                         showlegend=False,
                     )
                     st.plotly_chart(fig_ind, use_container_width=True)
