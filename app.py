@@ -1,9 +1,11 @@
+import hmac
 from io import BytesIO
 import json
 import os
 import re
 import urllib.parse
-import cv2
+from google import genai
+from google.genai import types
 import numpy as np
 import pandas as pd
 from PIL import Image
@@ -11,7 +13,6 @@ import plotly.graph_objects as go
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.util import Inches, Pt
-import pytesseract
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -24,6 +25,18 @@ from fetch_and_save_0800 import (
     fetch_us_korean_name,
     is_korean_code,
     save_cache,
+)
+
+US_KR_NAME_MAP.update(
+    {
+        "GLW": "코닝",
+        "APH": "암페놀",
+        "TEL": "TE 커넥티비티",
+        "CLS": "셀레스티카",
+        "ONTO": "온투 이노베이션",
+        "CAMT": "캠텍",
+        "TER": "테라다인",
+    }
 )
 
 st.set_page_config(page_title="WRAP 포트폴리오 현황 | 미래에셋증권 일산WM", page_icon="🍊", layout="wide")
@@ -146,7 +159,6 @@ st.markdown(
             font-weight: 700;
         }}
 
-        /* 모바일 세로 글자 줄바꿈 방지: auto 레이아웃 + white-space: nowrap + 가로 스크롤 */
         .wm-table-wrap {{
             width: 100%;
             overflow-x: auto;
@@ -268,147 +280,202 @@ st.markdown(
 )
 
 
-def resolve_name_or_ticker_to_code(token_text: str) -> str | None:
-    txt = token_text.strip()
-    if not txt:
-        return None
+# ---------------- 보안 잠금 게이트 (비밀번호 인증 전 모든 실행 차단) ----------------
+def get_app_password() -> str:
+    try:
+        if "APP_PASSWORD" in st.secrets:
+            return str(st.secrets["APP_PASSWORD"]).strip()
+    except Exception:
+        pass
+    return os.environ.get("APP_PASSWORD", "").strip()
 
-    m6 = re.search(r"\b(\d{6})\b", txt)
-    if m6:
-        return m6.group(1)
 
-    eng_tokens = re.findall(r"\b([A-Z]{2,5})\b", txt.upper())
-    ignore_words = {
-        "USD", "KRW", "ETF", "WRAP", "TOTAL", "AVG", "BUY", "SELL", "QTY",
-        "PRICE", "HIGH", "LOW", "OPEN", "CLOSE", "PCT", "NET", "CASH",
+def require_password_gate():
+    app_pw = get_app_password()
+    if not app_pw:
+        st.markdown(
+            """
+            <div class="ppt-slide">
+                <div class="ppt-header">
+                    <span class="ppt-brand">미래에셋증권 일산WM</span>
+                    <h2 class="ppt-title">🔒 보안 비밀번호 초기 설정 필요</h2>
+                    <span class="ppt-no">SECURITY</span>
+                </div>
+                <div class="ppt-slide-sub">
+                    Streamlit 우측 하단 Manage app → Settings → Secrets에 <b>APP_PASSWORD = "원하는비밀번호"</b>를 등록해 주세요.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.stop()
+
+    if st.session_state.get("authenticated", False):
+        return
+
+    _, center_col, _ = st.columns([1, 1.4, 1])
+    with center_col:
+        st.markdown(
+            """
+            <div class="ppt-slide">
+                <div class="ppt-header">
+                    <span class="ppt-brand">미래에셋증권 일산WM</span>
+                    <h2 class="ppt-title">🔒 WRAP 포트폴리오 보드</h2>
+                    <span class="ppt-no">AUTHORIZED ONLY</span>
+                </div>
+                <div class="ppt-slide-sub">
+                    승인된 관리자 전용 화면입니다. 접속 비밀번호를 입력해 주세요.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        with st.form("login_gate_form"):
+            pw_input = st.text_input("🔑 접속 비밀번호", type="password", placeholder="비밀번호 입력 후 엔터")
+            login_btn = st.form_submit_button("🔓 잠금 해제", use_container_width=True)
+            if login_btn:
+                if hmac.compare_digest(pw_input.strip(), app_pw):
+                    st.session_state.authenticated = True
+                    st.rerun()
+                else:
+                    st.error("비밀번호가 일치하지 않습니다.")
+    st.stop()
+
+
+require_password_gate()
+# ----------------------------------------------------------------------------------
+
+
+def search_naver_code_by_name(stock_name: str) -> str:
+    q = re.sub(r"\(USD\)|\(원\)|\[.*?\]", "", str(stock_name)).strip()
+    if not q:
+        return ""
+
+    q_compact = re.sub(r"\s+", "", q)
+    for k_ticker, v_kor in US_KR_NAME_MAP.items():
+        v_compact = re.sub(r"\s+", "", v_kor)
+        if q_compact == v_compact or (len(q_compact) >= 2 and q_compact in v_compact):
+            return k_ticker
+
+    try:
+        ac_url = f"https://ac.stock.naver.com/ac?q={urllib.parse.quote(q)}&target=stock"
+        r = requests.get(ac_url, headers=HEADERS, timeout=4)
+        if r.status_code == 200:
+            items = r.json().get("items", [])
+            if items:
+                return str(items[0].get("code") or "").strip().upper()
+    except Exception:
+        pass
+    return ""
+
+
+def get_gemini_api_key() -> str:
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            return str(st.secrets["GEMINI_API_KEY"]).strip()
+    except Exception:
+        pass
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def analyze_balance_image_with_gemini(image_bytes: bytes, crop_top_pii: bool = True, api_key: str = "") -> dict:
+    pil_img = Image.open(BytesIO(image_bytes)).convert("RGB")
+    w, h = pil_img.size
+
+    if crop_top_pii and h > 400:
+        pil_img = pil_img.crop((0, int(h * 0.14), w, h))
+
+    max_dim = 1800
+    if max(pil_img.size) > max_dim:
+        pil_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+
+    buf = BytesIO()
+    pil_img.save(buf, format="JPEG", quality=90)
+    clean_bytes = buf.getvalue()
+
+    client = genai.Client(api_key=api_key)
+    prompt = """
+당신은 미래에셋증권 자산관리(WM) 잔고 화면 정밀 판독 AI입니다.
+첨부된 잔고 사진에서 아래 규칙을 엄격히 지켜 JSON만 출력하세요. 고객 이름이나 계좌번호 전체는 절대 출력하지 마세요.
+
+1. 상단 계좌 요약 표가 있다면:
+   - 비고란에 '랩' 또는 'Wrap' 또는 'Premier Global'이 적힌 계좌의 평가금액(원)을 `wrap_total_krw`에 넣으세요. 만약 랩 계좌가 따로 없으면 전체 합계 평가금액을 넣으세요.
+   - 원화 D+2예수금이 있으면 `cash_krw`에 넣으세요.
+2. 하단 보유종목 표에서 각 행을 읽으세요:
+   - 종목명이 '미국달러(USD)' 또는 '외화예수금'처럼 현금성 달러 잔고인 행은 주식 목록(`holdings`)에 절대 넣지 말고, 그 잔고 숫자를 `cash_usd`에 넣으세요!
+   - 수익률이나 평가금액이 아니라 반드시 **잔고(보유수량)**와 **매입단가(매입가)** 열의 숫자를 정확히 읽으세요.
+   - 미국주식이면 정확한 미국 티커(예: 코히어런트->COHR, 크라우드스트라이크->CRWD, 코어위브->CRWV, 포티넷->FTNT, 코닝->GLW, 마이크론 테크놀로지->MU, 엔비디아->NVDA)를 `ticker`에 넣으세요.
+   - 국내주식/국내ETF면 6자리 숫자 종목코드(알고 있는 경우)를 넣고, 확실치 않으면 `ticker`를 빈 문자열("")로 두고 `name`에 화면의 정확한 한글 종목명을 적으세요.
+   - 일반 장내주식/ETF가 아닌 장외 수익증권(예: '...증권자투자신탁...')이면 `is_fund`를 true로 표시하세요.
+   - 해당 행이 랩(WRAP) 계좌 소속인지 판단하여 `is_wrap_account`를 true/false로 표시하세요. (계좌 구분이 없으면 모두 true)
+
+출력 JSON 형식:
+{
+  "wrap_total_krw": 0,
+  "cash_krw": 0,
+  "cash_usd": 0,
+  "holdings": [
+    {
+      "ticker": "COHR",
+      "name": "코히어런트",
+      "buy_price": 300.79,
+      "qty": 361,
+      "is_wrap_account": true,
+      "is_fund": false
     }
-    for tk in eng_tokens:
-        if tk in ignore_words:
-            continue
-        if tk in US_KR_NAME_MAP:
-            return tk
+  ]
+}
+"""
+    resp = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=[
+            types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg"),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            temperature=0.0,
+            response_mime_type="application/json",
+        ),
+    )
 
-    clean_kor = re.sub(r"[^가-힣A-Za-z0-9]", "", txt)
-    if len(clean_kor) >= 2:
-        for code_k, kor_v in US_KR_NAME_MAP.items():
-            kor_clean = re.sub(r"[^가-힣A-Za-z0-9]", "", kor_v)
-            if clean_kor in kor_clean or kor_clean in clean_kor:
-                return code_k
+    parsed = json.loads(resp.text)
+    rows = []
+    for item in parsed.get("holdings", []):
+        tk = str(item.get("ticker") or "").strip().upper()
+        nm = str(item.get("name") or "").strip()
+        is_fund = bool(item.get("is_fund", False))
+        is_wrap = bool(item.get("is_wrap_account", True))
+        buy_p = float(item.get("buy_price") or 0.0)
+        qty_v = float(item.get("qty") or 0.0)
 
-        try:
-            ac_url = f"https://ac.stock.naver.com/ac?q={urllib.parse.quote(clean_kor)}&target=stock"
-            r = requests.get(ac_url, headers=HEADERS, timeout=3)
-            if r.status_code == 200:
-                items = r.json().get("items", [])
-                if items:
-                    cand_code = str(items[0].get("code") or "").strip().upper()
-                    if cand_code:
-                        return cand_code
-        except Exception:
-            pass
+        if not tk and nm and not is_fund:
+            tk = search_naver_code_by_name(nm)
 
-    for tk in eng_tokens:
-        if tk not in ignore_words:
-            return tk
-    return None
+        auto_select = bool(tk) and not is_fund and is_wrap
 
-
-def parse_balance_image_ocr(uploaded_file) -> dict:
-    pil_img = Image.open(uploaded_file).convert("RGB")
-    img_np = np.array(pil_img)
-
-    gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
-    if np.mean(gray) < 115:
-        gray = cv2.bitwise_not(gray)
-
-    h, w = gray.shape
-    scale = 2 if max(h, w) < 2000 else 1
-    if scale > 1:
-        gray = cv2.resize(gray, (w * scale, h * scale), interpolation=cv2.INTER_CUBIC)
-
-    raw_text = pytesseract.image_to_string(gray, lang="kor+eng", config="--psm 6")
-
-    extracted_rows = []
-    detected_total = 0.0
-    detected_cash_krw = 0.0
-    detected_cash_usd = 0.0
-
-    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
-    for ln in lines:
-        nums_raw = re.findall(r"[-+]?\d[\d,]*\.?\d*", ln)
-        nums = []
-        for nr in nums_raw:
-            try:
-                nums.append(float(nr.replace(",", "")))
-            except ValueError:
-                continue
-
-        if any(k in ln for k in ["총평가", "총잔고", "순자산", "예탁자산"]) and nums:
-            cand = max(nums)
-            if cand > 100_000:
-                detected_total = max(detected_total, cand)
-            continue
-        if any(k in ln for k in ["원화예수금", "예수금", "현금잔고"]) and nums:
-            cand = max(nums)
-            if cand >= 1_000:
-                detected_cash_krw = max(detected_cash_krw, cand)
-            continue
-        if any(k in ln for k in ["외화예수금", "달러예수금", "USD"]) and nums:
-            cand = max(nums)
-            if cand > 0:
-                detected_cash_usd = max(detected_cash_usd, cand)
-            continue
-
-        code6_match = re.search(r"\b(\d{6})\b", ln)
-        code6_val = float(code6_match.group(1)) if code6_match else None
-        filtered_nums = [x for x in nums if x > 0 and x != code6_val]
-
-        if len(filtered_nums) < 2:
-            continue
-
-        code = resolve_name_or_ticker_to_code(ln)
-        if not code:
-            continue
-
-        is_kr = is_korean_code(code)
-        if is_kr:
-            price_cands = [x for x in filtered_nums if x >= 500]
-            qty_cands = [x for x in filtered_nums if 0 < x < 100_000]
-            buy_p = price_cands[0] if price_cands else filtered_nums[0]
-            qty_v = next((q for q in qty_cands if q != buy_p), filtered_nums[1])
-        else:
-            dec_cands = [x for x in filtered_nums if not float(x).is_integer() and x < 10_000]
-            if dec_cands:
-                buy_p = dec_cands[0]
-                qty_v = next((x for x in filtered_nums if x != buy_p and x < 100_000), 1.0)
-            else:
-                buy_p = filtered_nums[0]
-                qty_v = filtered_nums[1]
-
-        extracted_rows.append(
+        rows.append(
             {
-                "선택": True,
-                "종목코드": code,
-                "매입가": round(float(buy_p), 2),
-                "보유수량": round(float(qty_v), 2),
-                "원본인식줄": ln[:60],
+                "선택": auto_select,
+                "구분": "WRAP계좌" if is_wrap else ("타계좌(펀드)" if is_fund else "타계좌"),
+                "종목코드": tk if tk else "코드미상(직접입력)",
+                "인식종목명": nm,
+                "매입가": round(buy_p, 2),
+                "보유수량": round(qty_v, 2),
             }
         )
 
     return {
-        "rows": extracted_rows,
-        "raw_text": raw_text,
-        "detected_total": detected_total,
-        "detected_cash_krw": detected_cash_krw,
-        "detected_cash_usd": detected_cash_usd,
+        "rows": rows,
+        "wrap_total_krw": float(parsed.get("wrap_total_krw") or 0.0),
+        "cash_krw": float(parsed.get("cash_krw") or 0.0),
+        "cash_usd": float(parsed.get("cash_usd") or 0.0),
     }
 
 
-def render_wm_table(df: pd.DataFrame, col_widths: list[str] | None = None):
+def render_wm_table(df: pd.DataFrame):
     if df is None or df.empty:
         return
-    parts = ["<div class='wm-table-wrap'><table class='wm-table'>"]
-    parts.append("<thead><tr>")
+    parts = ["<div class='wm-table-wrap'><table class='wm-table'><thead><tr>"]
     for col in df.columns:
         parts.append(f"<th>{col}</th>")
     parts.append("</tr></thead><tbody>")
@@ -438,7 +505,7 @@ def normalize_holdings_df(raw_list: list[dict]) -> pd.DataFrame:
     cleaned = []
     for item in raw_list:
         code = str(item.get("종목코드") or "").strip().upper()
-        if not code or bool(item.get("삭제", False)):
+        if not code or "코드미상" in code or bool(item.get("삭제", False)):
             continue
         buy_p = float(item.get("매입가") or 0.0)
         qty_val = item.get("보유수량", item.get("수량", 0))
@@ -595,6 +662,8 @@ if "holdings_df" not in st.session_state:
     st.session_state.holdings_df = normalize_holdings_df(cfg["holdings"])
 if "editor_ver" not in st.session_state:
     st.session_state.editor_ver = 0
+if "vision_result" not in st.session_state:
+    st.session_state.vision_result = None
 if "ocr_override_total" not in st.session_state:
     st.session_state.ocr_override_total = None
 if "ocr_override_cash_krw" not in st.session_state:
@@ -662,6 +731,10 @@ with st.sidebar:
         st.session_state.market_bundle = fresh
         st.success("실시간 시세·종목명·기술적 시그널 갱신 완료!")
 
+    if st.button("🔒 잠금(로그아웃)", use_container_width=True):
+        st.session_state.authenticated = False
+        st.rerun()
+
 st.markdown(
     """
     <div class="ppt-slide no-print">
@@ -671,87 +744,120 @@ st.markdown(
             <span class="ppt-no">입력창 (PDF 인쇄 시 자동 숨김)</span>
         </div>
         <div class="ppt-slide-sub">
-            잔고 사진을 올리거나 [종목코드 · 매입가 · 보유수량]을 입력하면 현재 총잔고 대비 비중이 자동 계산됩니다. (보유수량 0 = 관심종목)
+            잔고 사진을 올리면 AI가 종목·매입가·수량·달러예수금을 자동 분리해 휙 채워줍니다. (보유수량 0 = 관심종목)
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-with st.expander("📷 고객 잔고 사진 · 캡처로 한 번에 자동 입력하기 (클릭해서 열기)", expanded=False):
-    st.caption("⚠️ 고객 성명·계좌번호 등 개인정보는 가린 뒤 종목·매입가·수량이 보이게 찍어 올려주세요.")
-    uploaded_bal = st.file_uploader(
-        "잔고 화면 캡처 또는 사진 선택 (PNG, JPG, JPEG)",
-        type=["png", "jpg", "jpeg"],
-        key="balance_ocr_uploader",
-    )
-    if uploaded_bal is not None:
-        p_col1, p_col2 = st.columns([1.2, 2.3])
-        with p_col1:
-            st.image(uploaded_bal, caption="업로드된 잔고 화면", use_container_width=True)
-        with p_col2:
-            with st.spinner("잔고 이미지에서 종목코드·매입가·수량을 읽어오는 중..."):
-                ocr_res = parse_balance_image_ocr(uploaded_bal)
+with st.expander("📷 고객 잔고 사진 · 캡처로 한 번에 자동 입력하기 (AI 정밀 인식)", expanded=True):
+    st.caption("🔒 보안 안내: 업로드된 사진은 서버나 GitHub에 절대 저장되지 않으며 메모리에서 숫자만 추출한 즉시 파기됩니다.")
+    secret_key = get_gemini_api_key()
+    temp_key = ""
+    if not secret_key:
+        temp_key = st.text_input(
+            "🔑 Gemini API Key 입력 (Streamlit Secrets에 GEMINI_API_KEY를 등록하면 이 칸은 자동으로 사라집니다)",
+            type="password",
+            placeholder="AIza...",
+        )
+    effective_api_key = secret_key or temp_key
 
-            if ocr_res["rows"]:
-                st.success(f"총 {len(ocr_res['rows'])}개 종목 후보를 인식했습니다. 아래 표에서 숫자를 확인 후 반영 버튼을 눌러주세요.")
-                ocr_df = pd.DataFrame(ocr_res["rows"])
-                edited_ocr = st.data_editor(
-                    ocr_df,
-                    hide_index=True,
-                    num_rows="dynamic",
-                    use_container_width=True,
-                    column_config={
-                        "선택": st.column_config.CheckboxColumn("반영", default=True, width="small"),
-                        "종목코드": st.column_config.TextColumn("종목코드"),
-                        "매입가": st.column_config.NumberColumn("매입가", min_value=0.0, format="%.2f"),
-                        "보유수량": st.column_config.NumberColumn("보유수량", min_value=0.0, format="%.2f"),
-                        "원본인식줄": st.column_config.TextColumn("사진 인식 원문", disabled=True),
-                    },
-                    key="ocr_preview_editor",
-                )
+    c_opt1, c_opt2 = st.columns([2.2, 1.8])
+    with c_opt1:
+        uploaded_bal = st.file_uploader(
+            "미래에셋 잔고 화면 사진 또는 캡처 업로드 (JPG, PNG)",
+            type=["png", "jpg", "jpeg"],
+            key="balance_vision_uploader",
+        )
+    with c_opt2:
+        crop_pii = st.checkbox(
+            "🛡️ 상단 고객 인적사항(성명·생년월일) 자동 가림 처리 후 분석",
+            value=True,
+            help="체크 시 사진 상단 14% 고객정보 영역을 메모리에서 먼저 잘라낸 뒤 표 숫자만 판독합니다.",
+        )
+        analyze_btn = st.button("⚡ 사진에서 잔고 데이터 즉시 추출", use_container_width=True)
 
-                info_notes = []
-                if ocr_res["detected_total"] > 0:
-                    info_notes.append(f"감지된 총잔고: {ocr_res['detected_total']:,.0f}원")
-                if ocr_res["detected_cash_krw"] > 0:
-                    info_notes.append(f"원화현금: {ocr_res['detected_cash_krw']:,.0f}원")
-                if ocr_res["detected_cash_usd"] > 0:
-                    info_notes.append(f"달러현금: ${ocr_res['detected_cash_usd']:,.2f}")
-                if info_notes:
-                    st.info(" · ".join(info_notes))
+    if uploaded_bal is not None and analyze_btn:
+        if not effective_api_key:
+            st.error("먼저 Gemini API Key를 입력하거나 Streamlit Settings -> Secrets에 GEMINI_API_KEY를 등록해 주세요.")
+        else:
+            with st.spinner("잔고 사진에서 WRAP 종목·매입가·수량·달러예수금을 정밀 추출 중입니다..."):
+                try:
+                    raw_bytes = uploaded_bal.getvalue()
+                    st.session_state.vision_result = analyze_balance_image_with_gemini(
+                        raw_bytes, crop_top_pii=crop_pii, api_key=effective_api_key
+                    )
+                except Exception as e:
+                    st.error(f"사진 분석 중 오류가 발생했습니다: {e}")
 
-                b1, b2 = st.columns(2)
-                with b1:
-                    if st.button("✅ 기존 표 지우고 이 종목들로 새로 채우기", use_container_width=True):
-                        sel_rows = edited_ocr[edited_ocr["선택"] == True][["종목코드", "매입가", "보유수량"]].to_dict(orient="records")
-                        if sel_rows:
-                            st.session_state.holdings_df = normalize_holdings_df(sel_rows)
-                            if ocr_res["detected_total"] > 0:
-                                st.session_state.ocr_override_total = ocr_res["detected_total"]
-                            if ocr_res["detected_cash_krw"] > 0:
-                                st.session_state.ocr_override_cash_krw = ocr_res["detected_cash_krw"]
-                            if ocr_res["detected_cash_usd"] > 0:
-                                st.session_state.ocr_override_cash_usd = ocr_res["detected_cash_usd"]
-                            st.session_state.editor_ver += 1
-                            st.rerun()
-                with b2:
-                    if st.button("➕ 기존 목록 아래에 이어서 추가하기", use_container_width=True):
-                        sel_rows = edited_ocr[edited_ocr["선택"] == True][["종목코드", "매입가", "보유수량"]].to_dict(orient="records")
-                        if sel_rows:
-                            cur_rec = st.session_state.holdings_df[["종목코드", "매입가", "보유수량"]].to_dict(orient="records")
-                            cur_rec.extend(sel_rows)
-                            st.session_state.holdings_df = normalize_holdings_df(cur_rec)
-                            st.session_state.editor_ver += 1
-                            st.rerun()
-            else:
-                st.warning("사진에서 종목 행을 자동으로 찾지 못했습니다. 글자가 더 선명하게 확대된 화면을 올려주시거나 아래 원문을 참고해 주세요.")
-                st.text_area("인식된 텍스트 원문", ocr_res["raw_text"], height=120)
+    if st.session_state.vision_result is not None:
+        vres = st.session_state.vision_result
+        if vres["rows"]:
+            st.success(
+                f"✅ 총 {len(vres['rows'])}개 항목 판독 완료! "
+                f"(WRAP 계좌 종목은 자동 체크되었고, 미국달러 예수금은 달러 현금 칸으로 자동 분리되었습니다.)"
+            )
+            v_df = pd.DataFrame(vres["rows"])
+            edited_v = st.data_editor(
+                v_df,
+                hide_index=True,
+                num_rows="dynamic",
+                use_container_width=True,
+                column_config={
+                    "선택": st.column_config.CheckboxColumn("반영", width="small"),
+                    "구분": st.column_config.TextColumn("계좌구분", disabled=True, width="small"),
+                    "종목코드": st.column_config.TextColumn("종목코드 (수정가능)"),
+                    "인식종목명": st.column_config.TextColumn("사진 종목명", disabled=True),
+                    "매입가": st.column_config.NumberColumn("매입가", min_value=0.0, format="%.2f"),
+                    "보유수량": st.column_config.NumberColumn("보유수량", min_value=0.0, format="%.2f"),
+                },
+                key="vision_preview_editor",
+            )
+
+            badge_parts = []
+            if vres["wrap_total_krw"] > 0:
+                badge_parts.append(f"인식된 WRAP 총잔고: **{vres['wrap_total_krw']:,.0f}원**")
+            if vres["cash_usd"] > 0:
+                badge_parts.append(f"자동 분리된 달러현금: **${vres['cash_usd']:,.2f}**")
+            if vres["cash_krw"] > 0:
+                badge_parts.append(f"원화예수금: **{vres['cash_krw']:,.0f}원**")
+            if badge_parts:
+                st.info("  |  ".join(badge_parts))
+
+            vb1, vb2, vb3 = st.columns([1.6, 1.4, 1.0])
+            with vb1:
+                if st.button("✅ 체크된 종목 + 총잔고·현금 한 번에 휙 반영하기", use_container_width=True):
+                    sel = edited_v[edited_v["선택"] == True][["종목코드", "매입가", "보유수량"]].to_dict(orient="records")
+                    if sel:
+                        st.session_state.holdings_df = normalize_holdings_df(sel)
+                        if vres["wrap_total_krw"] > 0:
+                            st.session_state.ocr_override_total = vres["wrap_total_krw"]
+                        if vres["cash_usd"] > 0:
+                            st.session_state.ocr_override_cash_usd = vres["cash_usd"]
+                        st.session_state.ocr_override_cash_krw = vres["cash_krw"]
+                        st.session_state.vision_result = None
+                        st.session_state.editor_ver += 1
+                        st.rerun()
+            with vb2:
+                if st.button("➕ 기존 표 아래에 체크 종목만 추가하기", use_container_width=True):
+                    sel = edited_v[edited_v["선택"] == True][["종목코드", "매입가", "보유수량"]].to_dict(orient="records")
+                    if sel:
+                        cur_rec = st.session_state.holdings_df[["종목코드", "매입가", "보유수량"]].to_dict(orient="records")
+                        cur_rec.extend(sel)
+                        st.session_state.holdings_df = normalize_holdings_df(cur_rec)
+                        st.session_state.vision_result = None
+                        st.session_state.editor_ver += 1
+                        st.rerun()
+            with vb3:
+                if st.button("🗑️ 인식 결과 닫기", use_container_width=True):
+                    st.session_state.vision_result = None
+                    st.rerun()
 
 with st.form("quick_add_form", clear_on_submit=True):
     q1, q2, q3, q4 = st.columns([2.2, 1.8, 1.8, 1.4])
     with q1:
-        new_code = st.text_input("➕ 새 종목코드", placeholder="예: CRWV, MU, 005930")
+        new_code = st.text_input("➕ 새 종목코드", placeholder="예: CRWV, GLW, MU, 005930")
     with q2:
         new_price = st.number_input("매입가 ($ 또는 원)", min_value=0.0, value=0.0, step=1.0, format="%.2f")
     with q3:
@@ -780,12 +886,12 @@ with st.form("edit_table_form"):
         disabled=["순번"],
         column_config={
             "순번": st.column_config.NumberColumn("No.", width="small"),
-            "종목코드": st.column_config.TextColumn("종목코드 (예: NVDA, MU, 005930)", required=True),
+            "종목코드": st.column_config.TextColumn("종목코드 (예: NVDA, MU, GLW, 005930)", required=True),
             "매입가": st.column_config.NumberColumn("매입가 ($ 또는 원)", min_value=0.0, format="%.2f", required=True),
             "보유수량": st.column_config.NumberColumn("보유수량 (주 · 0=관심종목)", min_value=0.0, format="%.2f", required=True),
             "삭제": st.column_config.CheckboxColumn("삭제 선택", default=False, width="small"),
         },
-        key=f"holdings_table_v5_{st.session_state.editor_ver}",
+        key=f"holdings_table_v6_{st.session_state.editor_ver}",
     )
     f_col1, f_col2 = st.columns([4, 1.5])
     with f_col1:
@@ -844,7 +950,7 @@ for _, r in active_df.iterrows():
 
     info = bundle["stocks"].get(code, {})
     is_kr = info.get("is_kr", is_korean_code(code))
-    name = info.get("auto_name") or (fetch_us_korean_name(code) if not is_kr else code)
+    name = US_KR_NAME_MAP.get(code) or info.get("auto_name") or (fetch_us_korean_name(code) if not is_kr else code)
 
     cur_price = float(info.get("cur_price") or 0.0)
     if cur_price <= 0:
