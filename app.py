@@ -113,6 +113,7 @@ st.markdown(
             border-bottom: 1px solid rgba(255,255,255,0.35);
             padding-bottom: 8px;
             gap: 8px;
+            flex-wrap: wrap;
         }}
         .ppt-brand {{
             font-size: 0.85rem;
@@ -145,6 +146,7 @@ st.markdown(
             font-weight: 700;
         }}
 
+        /* 모바일 세로 글자 줄바꿈 방지: auto 레이아웃 + white-space: nowrap + 가로 스크롤 */
         .wm-table-wrap {{
             width: 100%;
             overflow-x: auto;
@@ -156,9 +158,9 @@ st.markdown(
             box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
         }}
         table.wm-table {{
-            width: 100%;
-            min-width: 820px;
-            table-layout: fixed;
+            width: max-content;
+            min-width: 100%;
+            table-layout: auto;
             border-collapse: collapse;
             font-size: 0.9rem;
             color: {NAVY} !important;
@@ -168,7 +170,7 @@ st.markdown(
         }}
         table.wm-table th {{
             color: #FFFFFF !important;
-            padding: 12px 10px;
+            padding: 11px 14px;
             font-weight: 700;
             text-align: center;
             border-bottom: 3px solid {ORANGE_MAIN};
@@ -176,12 +178,12 @@ st.markdown(
         }}
         table.wm-table td {{
             color: {NAVY} !important;
-            padding: 11px 10px;
+            padding: 10px 14px;
             border-bottom: 1px solid #E2E8F0;
             text-align: center;
             vertical-align: middle;
-            word-break: keep-all;
-            line-height: 1.4;
+            white-space: nowrap;
+            line-height: 1.35;
         }}
         table.wm-table tbody tr:nth-child(even) {{
             background: #FFF9F5;
@@ -190,11 +192,11 @@ st.markdown(
         .neg-ret {{ color: #2563EB !important; font-weight: 800; }}
         .sig-buy {{ color: #DC2626 !important; font-weight: 800; }}
         .sig-sell {{ color: #2563EB !important; font-weight: 800; }}
-        .sub-ret {{ display: block; font-size: 0.78rem; color: #475569 !important; font-weight: 600; margin-top: 2px; }}
+        .sub-ret {{ display: inline-block; font-size: 0.78rem; color: #475569 !important; font-weight: 600; margin-left: 4px; white-space: nowrap; }}
 
         .kpi-grid {{
             display: grid;
-            grid-template-columns: repeat(6, minmax(140px, 1fr));
+            grid-template-columns: repeat(6, minmax(150px, 1fr));
             gap: 10px;
             margin: 12px 0 20px 0;
         }}
@@ -211,17 +213,20 @@ st.markdown(
             font-weight: 700;
             color: #475569 !important;
             margin-bottom: 6px;
+            white-space: nowrap;
         }}
         .kpi-val {{
-            font-size: 1.12rem;
+            font-size: 1.08rem;
             font-weight: 800;
             color: {NAVY} !important;
+            white-space: nowrap;
         }}
         .kpi-sub {{
             font-size: 0.76rem;
             font-weight: 700;
             color: #64748B !important;
             margin-top: 3px;
+            white-space: nowrap;
         }}
 
         @media (max-width: 768px) {{
@@ -230,10 +235,21 @@ st.markdown(
                 margin: 14px 0 10px 0;
             }}
             .ppt-title {{
-                font-size: 1.1rem;
+                font-size: 1.08rem;
+            }}
+            .ppt-slide-sub {{
+                font-size: 0.82rem;
+                padding: 8px 12px;
+            }}
+            table.wm-table th, table.wm-table td {{
+                padding: 9px 10px;
+                font-size: 0.82rem;
             }}
             .kpi-grid {{
                 grid-template-columns: repeat(2, minmax(140px, 1fr));
+            }}
+            .kpi-val {{
+                font-size: 0.98rem;
             }}
         }}
 
@@ -253,17 +269,14 @@ st.markdown(
 
 
 def resolve_name_or_ticker_to_code(token_text: str) -> str | None:
-    """잔고 사진에서 읽힌 티커/6자리 코드 또는 한글 종목명을 실제 종목코드로 변환"""
     txt = token_text.strip()
     if not txt:
         return None
 
-    # 1) 6자리 국내 종목코드 직접 추출
     m6 = re.search(r"\b(\d{6})\b", txt)
     if m6:
         return m6.group(1)
 
-    # 2) 영문 티커 (2~5자리 대문자)
     eng_tokens = re.findall(r"\b([A-Z]{2,5})\b", txt.upper())
     ignore_words = {
         "USD", "KRW", "ETF", "WRAP", "TOTAL", "AVG", "BUY", "SELL", "QTY",
@@ -275,7 +288,6 @@ def resolve_name_or_ticker_to_code(token_text: str) -> str | None:
         if tk in US_KR_NAME_MAP:
             return tk
 
-    # 3) 한글 종목명 사전 역매칭 (예: '엔비디아' -> 'NVDA', '마이크론' -> 'MU')
     clean_kor = re.sub(r"[^가-힣A-Za-z0-9]", "", txt)
     if len(clean_kor) >= 2:
         for code_k, kor_v in US_KR_NAME_MAP.items():
@@ -283,7 +295,6 @@ def resolve_name_or_ticker_to_code(token_text: str) -> str | None:
             if clean_kor in kor_clean or kor_clean in clean_kor:
                 return code_k
 
-        # 네이버 증권 자동완성 API로 국내/해외 종목코드 역검색
         try:
             ac_url = f"https://ac.stock.naver.com/ac?q={urllib.parse.quote(clean_kor)}&target=stock"
             r = requests.get(ac_url, headers=HEADERS, timeout=3)
@@ -303,16 +314,13 @@ def resolve_name_or_ticker_to_code(token_text: str) -> str | None:
 
 
 def parse_balance_image_ocr(uploaded_file) -> dict:
-    """고객 잔고 캡처/사진에서 OCR로 종목코드, 매입가, 보유수량, 예수금/총잔고 후보 추출"""
     pil_img = Image.open(uploaded_file).convert("RGB")
     img_np = np.array(pil_img)
 
-    # 어두운 다크모드 캡처(HTS/MTS 검은 배경)일 경우 반전하여 인식률 극대화
     gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
     if np.mean(gray) < 115:
         gray = cv2.bitwise_not(gray)
 
-    # 해상도 2배 확대 + 노이즈 제거
     h, w = gray.shape
     scale = 2 if max(h, w) < 2000 else 1
     if scale > 1:
@@ -331,12 +339,10 @@ def parse_balance_image_ocr(uploaded_file) -> dict:
         nums = []
         for nr in nums_raw:
             try:
-                val = float(nr.replace(",", ""))
-                nums.append(val)
+                nums.append(float(nr.replace(",", "")))
             except ValueError:
                 continue
 
-        # 예수금 / 총잔고 키워드 감지
         if any(k in ln for k in ["총평가", "총잔고", "순자산", "예탁자산"]) and nums:
             cand = max(nums)
             if cand > 100_000:
@@ -353,7 +359,6 @@ def parse_balance_image_ocr(uploaded_file) -> dict:
                 detected_cash_usd = max(detected_cash_usd, cand)
             continue
 
-        # 종목 행 파싱: 6자리 코드 자체는 숫자 목록에서 제외
         code6_match = re.search(r"\b(\d{6})\b", ln)
         code6_val = float(code6_match.group(1)) if code6_match else None
         filtered_nums = [x for x in nums if x > 0 and x != code6_val]
@@ -366,14 +371,12 @@ def parse_balance_image_ocr(uploaded_file) -> dict:
             continue
 
         is_kr = is_korean_code(code)
-        # 국내주식은 보통 1,000원 이상 가격이 매입가, 작은 정수가 수량 / 미국주식은 소수점 포함 가격 또는 주가·수량 구분
         if is_kr:
             price_cands = [x for x in filtered_nums if x >= 500]
             qty_cands = [x for x in filtered_nums if 0 < x < 100_000]
             buy_p = price_cands[0] if price_cands else filtered_nums[0]
             qty_v = next((q for q in qty_cands if q != buy_p), filtered_nums[1])
         else:
-            # 미국주식: 소수점이 있는 숫자를 매입가 우선으로 인식
             dec_cands = [x for x in filtered_nums if not float(x).is_integer() and x < 10_000]
             if dec_cands:
                 buy_p = dec_cands[0]
@@ -405,12 +408,6 @@ def render_wm_table(df: pd.DataFrame, col_widths: list[str] | None = None):
     if df is None or df.empty:
         return
     parts = ["<div class='wm-table-wrap'><table class='wm-table'>"]
-    if col_widths and len(col_widths) == len(df.columns):
-        parts.append("<colgroup>")
-        for w in col_widths:
-            parts.append(f"<col style='width:{w};'>")
-        parts.append("</colgroup>")
-
     parts.append("<thead><tr>")
     for col in df.columns:
         parts.append(f"<th>{col}</th>")
@@ -681,7 +678,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 0) 고객 잔고 사진/캡처 자동 인식 업로더
 with st.expander("📷 고객 잔고 사진 · 캡처로 한 번에 자동 입력하기 (클릭해서 열기)", expanded=False):
     st.caption("⚠️ 고객 성명·계좌번호 등 개인정보는 가린 뒤 종목·매입가·수량이 보이게 찍어 올려주세요.")
     uploaded_bal = st.file_uploader(
@@ -752,7 +748,6 @@ with st.expander("📷 고객 잔고 사진 · 캡처로 한 번에 자동 입�
                 st.warning("사진에서 종목 행을 자동으로 찾지 못했습니다. 글자가 더 선명하게 확대된 화면을 올려주시거나 아래 원문을 참고해 주세요.")
                 st.text_area("인식된 텍스트 원문", ocr_res["raw_text"], height=120)
 
-# 1) 새 종목 빠른 추가 폼
 with st.form("quick_add_form", clear_on_submit=True):
     q1, q2, q3, q4 = st.columns([2.2, 1.8, 1.8, 1.4])
     with q1:
@@ -776,7 +771,6 @@ with st.form("quick_add_form", clear_on_submit=True):
             st.session_state.editor_ver += 1
             st.rerun()
 
-# 2) 보유 종목 일괄 수정/삭제 폼
 with st.form("edit_table_form"):
     edited_in_form = st.data_editor(
         st.session_state.holdings_df,
@@ -1062,7 +1056,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-render_wm_table(df1_out, ["5%", "8%", "18%", "9%", "10%", "9%", "10%", "13%", "8%", "10%"])
+render_wm_table(df1_out)
 
 ret_color = "#DC2626" if total_portfolio_ret_pct >= 0 else "#2563EB"
 bm_color = "#DC2626" if vs_sp500_diff >= 0 else "#2563EB"
@@ -1123,13 +1117,13 @@ st.markdown(
 
 st.markdown("#### 🇺🇸 표 2 · 미국 주식 수급·옵션 동향 및 매매시그널")
 if not df2_out.empty:
-    render_wm_table(df2_out, ["15%", "9%", "23%", "23%", "15%", "15%"])
+    render_wm_table(df2_out)
 else:
     st.info("등록된 미국 주식이 없습니다.")
 
 st.markdown("#### 🇰🇷 표 3 · 국내 주식 외국인·기관 수급 및 기술적 매매시그널")
 if not df3_out.empty:
-    render_wm_table(df3_out, ["20%", "12%", "22%", "22%", "24%"])
+    render_wm_table(df3_out)
 else:
     st.info("등록된 국내 주식이 없습니다.")
 
