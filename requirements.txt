@@ -6,3 +6,4 @@ plotly
 python-pptx
 requests
 beautifulsoup4
+pykrx
