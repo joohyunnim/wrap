@@ -7,3 +7,6 @@ python-pptx
 requests
 beautifulsoup4
 pykrx
+pytesseract
+Pillow
+opencv-python-headless
