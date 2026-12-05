@@ -4,3 +4,5 @@ pandas
 numpy
 plotly
 python-pptx
+requests
+beautifulsoup4
