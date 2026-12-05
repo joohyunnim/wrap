@@ -426,19 +426,40 @@ def analyze_balance_image_with_gemini(image_bytes: bytes, crop_top_pii: bool = T
   ]
 }
 """
-    resp = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=[
-            types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg"),
-            prompt,
-        ],
-        config=types.GenerateContentConfig(
-            temperature=0.0,
-            response_mime_type="application/json",
-        ),
-    )
+    # 최신 지원 모델 우선 호출 + 버전 변경 시 예비 모델 자동 순회
+    resp = None
+    last_err = None
+    candidate_models = [
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+    ]
+    for model_name in candidate_models:
+        try:
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=[
+                    types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg"),
+                    prompt,
+                ],
+                config=types.GenerateContentConfig(
+                    temperature=0.0,
+                    response_mime_type="application/json",
+                ),
+            )
+            break
+        except Exception as e:
+            last_err = e
 
-    parsed = json.loads(resp.text)
+    if resp is None:
+        raise last_err
+
+    raw_txt = resp.text.strip()
+    if raw_txt.startswith("```"):
+        raw_txt = re.sub(r"^```(?:json)?|```$", "", raw_txt, flags=re.MULTILINE).strip()
+
+    parsed = json.loads(raw_txt)
     rows = []
     for item in parsed.get("holdings", []):
         tk = str(item.get("ticker") or "").strip().upper()
@@ -891,7 +912,7 @@ with st.form("edit_table_form"):
             "보유수량": st.column_config.NumberColumn("보유수량 (주 · 0=관심종목)", min_value=0.0, format="%.2f", required=True),
             "삭제": st.column_config.CheckboxColumn("삭제 선택", default=False, width="small"),
         },
-        key=f"holdings_table_v6_{st.session_state.editor_ver}",
+        key=f"holdings_table_v7_{st.session_state.editor_ver}",
     )
     f_col1, f_col2 = st.columns([4, 1.5])
     with f_col1:
