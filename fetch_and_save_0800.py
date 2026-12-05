@@ -16,12 +16,14 @@ HEADERS = {
     "Referer": "https://m.stock.naver.com/",
 }
 
-# 주요 미국 종목 한글명 매핑 사전 (사전에 없는 종목은 네이버 해외주식 API로 자동 조회)
+# 미국 주요 종목 한글명 사전 (없는 종목은 네이버 해외주식 검색 API로 즉시 자동 조회)
 US_KR_NAME_MAP = {
     "NVDA": "엔비디아",
     "AVGO": "브로드컴",
     "MU": "마이크론 테크놀로지",
     "SNDK": "샌디스크",
+    "WDC": "웨스턴 디지털",
+    "STX": "씨게이트",
     "ASML": "ASML 홀딩",
     "AMD": "AMD",
     "INTC": "인텔",
@@ -36,16 +38,33 @@ US_KR_NAME_MAP = {
     "ANET": "아리스타 네트웍스",
     "VRT": "버티브 홀딩스",
     "GEV": "GE 버노바",
+    "ETN": "이튼",
     "LITE": "루멘텀 홀딩스",
     "COHR": "코히어런트",
+    "CIEN": "시에나",
+    "FN": "패브리넷",
     "CRWV": "코어위브",
-    "IREN": "아이렌(IREN)",
+    "IREN": "아이렌",
     "APLD": "어플라이드 디지털",
     "NBIS": "네비우스 그룹",
     "WULF": "테라울프",
+    "CORZ": "코어 사이언티픽",
+    "CIFR": "사이퍼 마이닝",
+    "CLSK": "클린스파크",
+    "MARA": "마라 홀딩스",
+    "RIOT": "라이엇 플랫폼스",
     "SMCI": "슈퍼마이크로 컴퓨터",
     "DELL": "델 테크놀로지스",
-    "PLTR": "팔란티어",
+    "HPE": "휴렛팩커드 엔터프라이즈",
+    "PLTR": "팔란티어 테크놀로지스",
+    "SNOW": "스노우플레이크",
+    "MDB": "몽고DB",
+    "DDOG": "데이터독",
+    "NET": "클라우드플레어",
+    "PANW": "팔로알토 네트웍스",
+    "CRWD": "크라우드스트라이크",
+    "ZS": "지스케일러",
+    "FTNT": "포티넷",
     "AAPL": "애플",
     "MSFT": "마이크로소프트",
     "GOOGL": "알파벳 A",
@@ -57,24 +76,38 @@ US_KR_NAME_MAP = {
     "ORCL": "오라클",
     "CRM": "세일즈포스",
     "NOW": "서비스나우",
-    "SNOW": "스노우플레이크",
-    "PANW": "팔로알토 네트웍스",
-    "CRWD": "크라우드스트라이크",
+    "ADBE": "어도비",
+    "APP": "앱러빈",
+    "IOT": "삼사라",
+    "IONQ": "아이온큐",
+    "RGTI": "리게티 컴퓨팅",
+    "QBTS": "디웨이브 퀀텀",
+    "SOUN": "사운드하운드 AI",
     "CEG": "컨스텔레이션 에너지",
     "VST": "비스트라 에너지",
+    "TLN": "탈렌 에너지",
     "OKLO": "오클로",
     "SMR": "뉴스케일 파워",
+    "CCJ": "카메코",
     "LLY": "일라이 릴리",
+    "NVO": "노보 노디스크",
     "UNH": "유나이티드헬스",
+    "ISRG": "인튜이티브 서지컬",
     "JPM": "JP모건 체이스",
+    "GS": "골드만삭스",
+    "MS": "모건스탠리",
     "V": "비자",
     "MA": "마스터카드",
+    "COIN": "코인베이스",
+    "HOOD": "로빈후드",
+    "MSTR": "스트래티지(마이크로스트래티지)",
     "COST": "코스트코",
     "WMT": "월마트",
     "BRK-B": "버크셔 해서웨이 B",
     "SPY": "SPDR S&P500 ETF",
     "QQQ": "인베스코 QQQ ETF",
     "SOXX": "iShares 반도체 ETF",
+    "SMH": "반에크 반도체 ETF",
 }
 
 
@@ -87,40 +120,84 @@ def clean_kr_code(code: str) -> str:
     return code.strip().upper().split(".")[0]
 
 
+def parse_price_str(v) -> float:
+    if v is None:
+        return 0.0
+    s = re.sub(r"[^0-9.\-]", "", str(v))
+    try:
+        return float(s) if s not in ("", "-", ".") else 0.0
+    except ValueError:
+        return 0.0
+
+
 def fetch_us_korean_name(ticker: str) -> str:
-    """1순위: 내장 한글사전, 2순위: 네이버 해외주식 검색 API, 3순위: 야후 영문명"""
+    """미국 티커 -> 정확한 한글 종목명 변환 (사전 -> 네이버 자동완성 -> 네이버 해외주식 API -> 야후 영문명)"""
     t = ticker.strip().upper()
     if t in US_KR_NAME_MAP:
         return US_KR_NAME_MAP[t]
 
-    for suffix in [".O", ".N", ".A", ""]:
+    # 네이버 증권 통합 자동완성 검색 (가장 정확한 한글 종목명 제공)
+    try:
+        ac_url = f"https://ac.stock.naver.com/ac?q={t}&target=stock"
+        r = requests.get(ac_url, headers=HEADERS, timeout=4)
+        if r.status_code == 200:
+            items = r.json().get("items", [])
+            # 1차: 코드가 정확히 일치하거나 '티커.거래소' 형태인 해외주식 매칭
+            for it in items:
+                it_code = str(it.get("code", "")).upper()
+                reuters = str(it.get("reutersCode", "")).upper()
+                if it_code == t or reuters.startswith(f"{t}."):
+                    if it.get("name"):
+                        return str(it["name"]).strip()
+    except Exception:
+        pass
+
+    # 네이버 해외주식 개별 기본정보 API
+    for suffix in [".O", ".N", ".K", ".A", ""]:
         try:
             url = f"https://api.stock.naver.com/stock/{t}{suffix}/basic"
             r = requests.get(url, headers=HEADERS, timeout=4)
             if r.status_code == 200:
                 data = r.json()
-                k_name = data.get("stockName")
+                k_name = data.get("stockName") or data.get("stockNameEng")
                 if k_name:
                     return str(k_name).strip()
         except Exception:
             pass
 
     try:
-        ac_url = f"https://ac.stock.naver.com/ac?q={t}&target=stock"
-        r = requests.get(ac_url, headers=HEADERS, timeout=4)
-        if r.status_code == 200:
-            items = r.json().get("items", [])
-            for it in items:
-                if str(it.get("code", "")).upper() == t and it.get("name"):
-                    return str(it["name"]).strip()
-    except Exception:
-        pass
-
-    try:
         info = yf.Ticker(t).info or {}
         return info.get("shortName") or info.get("longName") or t
     except Exception:
         return t
+
+
+def fetch_realtime_usdkrw() -> tuple[float, pd.DataFrame]:
+    """네이버 금융 실시간 원/달러 환율 우선 조회 + yfinance Ticker.history 백업 (yf.download 사용 금지)"""
+    cur_fx = 0.0
+    try:
+        r = requests.get("https://m.stock.naver.com/front-api/marketIndex/productDetail?category=exchange&reutersCode=FX_USDKRW", headers=HEADERS, timeout=4)
+        if r.status_code == 200:
+            res_json = r.json().get("result", {})
+            cur_fx = parse_price_str(res_json.get("calcPrice") or res_json.get("closePrice"))
+    except Exception:
+        pass
+
+    fx_hist = pd.DataFrame()
+    try:
+        fx_tk = yf.Ticker("KRW=X")
+        fx_hist = fx_tk.history(period="1y", interval="1d", auto_adjust=False)
+        if not fx_hist.empty and "Close" in fx_hist.columns:
+            fx_hist = fx_hist[["Close"]].dropna()
+            fx_hist.index = fx_hist.index.tz_localize(None)
+            if cur_fx <= 500:
+                cur_fx = float(fx_hist["Close"].iloc[-1])
+    except Exception:
+        pass
+
+    if cur_fx <= 500:
+        cur_fx = 1415.0
+    return cur_fx, fx_hist
 
 
 def fmt_qty(val: int) -> str:
@@ -131,24 +208,51 @@ def fmt_qty(val: int) -> str:
     return "보합 (0주)"
 
 
-def fetch_kr_name_and_investor_flow(code6: str) -> dict:
-    """네이버 모바일 JSON API + pykrx를 이용해 한글 종목명 및 최근 5거래일 외국인·기관·사모펀드 수급 수집"""
+def fetch_kr_stock_bundle(code6: str) -> dict:
+    """국내주식: 네이버 실시간 현재가·종목명·차트 + 외국인/기관/사모펀드 5일 누적 수급 조회"""
     res = {
         "name": code6,
-        "foreign": "데이터 확인중",
-        "institution": "데이터 확인중",
-        "private_fund": "데이터 확인중",
+        "cur_price": 0.0,
+        "hist": pd.DataFrame(),
+        "foreign": "집계중",
+        "institution": "집계중",
+        "private_fund": "기관합계 내 포함",
     }
 
-    # 1) 네이버 모바일 API에서 종목명 + 외국인/기관 최근 5거래일 순매수 확보 (해외 서버에서도 안정 작동)
+    # 1) 네이버 모바일 기본정보 API (정확한 한글 종목명 + 무수정 실제 현재가)
     try:
         basic_url = f"https://m.stock.naver.com/api/stock/{code6}/basic"
         r_basic = requests.get(basic_url, headers=HEADERS, timeout=5)
         if r_basic.status_code == 200:
             b_json = r_basic.json()
             if b_json.get("stockName"):
-                res["name"] = b_json["stockName"]
+                res["name"] = str(b_json["stockName"]).strip()
+            p = parse_price_str(b_json.get("closePrice"))
+            if p > 0:
+                res["cur_price"] = p
+    except Exception:
+        pass
 
+    # 2) 네이버 fchart API로 국내주식 1년 일봉 데이터 확보 (yfinance 스레드 오염 원천 차단)
+    try:
+        chart_url = f"https://fchart.stock.naver.com/siseJson.nhn?symbol={code6}&requestType=1&startTime={(datetime.now() - timedelta(days=375)).strftime('%Y%m%d')}&endTime={datetime.now().strftime('%Y%m%d')}&timeframe=day"
+        r_chart = requests.get(chart_url, headers=HEADERS, timeout=6)
+        if r_chart.status_code == 200:
+            rows = re.findall(r'\["(\d{8})",\s*\d+,\s*\d+,\s*\d+,\s*(\d+),\s*(\d+)', r_chart.text)
+            if rows:
+                dates = [pd.to_datetime(x[0], format="%Y%m%d") for x in rows]
+                closes = [float(x[1]) for x in rows]
+                vols = [float(x[2]) for x in rows]
+                df_kr = pd.DataFrame({"Close": closes, "Volume": vols}, index=dates)
+                df_kr.index.name = "Date"
+                res["hist"] = df_kr
+                if res["cur_price"] <= 0 and len(closes) > 0:
+                    res["cur_price"] = closes[-1]
+    except Exception:
+        pass
+
+    # 3) 네이버 모바일 투자자별 매매동향 (최근 5거래일 외국인·기관 순매수)
+    try:
         trend_url = f"https://m.stock.naver.com/api/stock/{code6}/trend"
         r_trend = requests.get(trend_url, headers=HEADERS, timeout=5)
         if r_trend.status_code == 200:
@@ -156,66 +260,53 @@ def fetch_kr_name_and_investor_flow(code6: str) -> dict:
             if isinstance(t_list, list) and len(t_list) > 0:
                 recent5 = t_list[:5]
 
-                def parse_num(v) -> int:
+                def p_int(v) -> int:
                     if v is None:
                         return 0
                     s = re.sub(r"[^0-9\-]", "", str(v))
                     return int(s) if s not in ("", "-") else 0
 
-                frgn_5d = sum(parse_num(x.get("foreignerPureBuyQuant")) for x in recent5)
-                inst_5d = sum(parse_num(x.get("organPureBuyQuant")) for x in recent5)
+                frgn_5d = sum(p_int(x.get("foreignerPureBuyQuant")) for x in recent5)
+                inst_5d = sum(p_int(x.get("organPureBuyQuant")) for x in recent5)
                 res["foreign"] = f"5일 {fmt_qty(frgn_5d)}"
                 res["institution"] = f"5일 {fmt_qty(inst_5d)}"
     except Exception:
         pass
 
-    # 2) pykrx로 사모펀드 세부 수급 조회 (가능할 경우 외국인/기관도 교차 보강)
+    # 4) pykrx 사모펀드 5일 누적 순매수
     try:
         from pykrx import stock as krx_stock
 
         end_s = datetime.now().strftime("%Y%m%d")
         start_s = (datetime.now() - timedelta(days=14)).strftime("%Y%m%d")
-        if res["name"] == code6:
-            nm = krx_stock.get_market_ticker_name(code6)
-            if nm:
-                res["name"] = nm
-
         df_inv = krx_stock.get_market_trading_volume_by_date(start_s, end_s, code6)
         if df_inv is not None and not df_inv.empty:
             tail5 = df_inv.tail(5)
-            if "사모" in tail5.columns:
-                pef_5d = int(tail5["사모"].sum())
-                res["private_fund"] = f"5일 {fmt_qty(pef_5d)}"
-            elif "사모펀드" in tail5.columns:
-                pef_5d = int(tail5["사모펀드"].sum())
-                res["private_fund"] = f"5일 {fmt_qty(pef_5d)}"
-            else:
-                res["private_fund"] = "기관합계 내 포함"
-
-            if res["foreign"] == "데이터 확인중" and "외국인합계" in tail5.columns:
-                res["foreign"] = f"5일 {fmt_qty(int(tail5['외국인합계'].sum()))}"
-            if res["institution"] == "데이터 확인중" and "기관합계" in tail5.columns:
-                res["institution"] = f"5일 {fmt_qty(int(tail5['기관합계'].sum()))}"
-        else:
-            res["private_fund"] = "장마감 후 집계(기관합계 참고)"
+            for col_cand in ["사모", "사모펀드"]:
+                if col_cand in tail5.columns:
+                    res["private_fund"] = f"5일 {fmt_qty(int(tail5[col_cand].sum()))}"
+                    break
     except Exception:
-        if res["private_fund"] == "데이터 확인중":
-            res["private_fund"] = "기관합계 내 포함(세부 미제공)"
+        pass
 
     return res
 
 
-def download_stock_df(code: str, start_dt: datetime, end_dt: datetime):
-    c = code.strip().upper()
-    candidates = [f"{c}.KS", f"{c}.KQ"] if (c.isdigit() and len(c) == 6) else [c]
-
-    for yf_t in candidates:
-        df = yf.download(yf_t, start=start_dt, end=end_dt, progress=False, auto_adjust=True)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        if df is not None and not df.empty and len(df["Close"].dropna()) > 0:
-            return yf_t, df
-    return candidates[0], pd.DataFrame()
+def download_single_us_df(ticker: str) -> tuple[float, pd.DataFrame]:
+    """미국주식/지수 전용 독립 조회: yf.Ticker().history(auto_adjust=False)로 실제 시장 거래가격 유지"""
+    t = ticker.strip().upper()
+    try:
+        tk = yf.Ticker(t)
+        df = tk.history(period="1y", interval="1d", auto_adjust=False)
+        if df is not None and not df.empty and "Close" in df.columns:
+            df = df[["Close", "Volume"]].dropna(subset=["Close"]).copy()
+            df.index = df.index.tz_localize(None)
+            df.index.name = "Date"
+            cur_p = float(df["Close"].iloc[-1])
+            return cur_p, df
+    except Exception:
+        pass
+    return 0.0, pd.DataFrame()
 
 
 def calc_rsi(series: pd.Series, period: int = 14) -> float:
@@ -231,7 +322,6 @@ def calc_rsi(series: pd.Series, period: int = 14) -> float:
 
 
 def calc_investing_signal(hist: pd.DataFrame) -> str:
-    """이평선(MA20/50/200) + RSI + MACD 조합 기술적 시그널 (Investing.com 방식)"""
     if hist is None or len(hist) < 35:
         return "중립"
     close = hist["Close"].dropna()
@@ -245,13 +335,14 @@ def calc_investing_signal(hist: pd.DataFrame) -> str:
 
     ema12 = close.ewm(span=12, adjust=False).mean()
     ema26 = close.ewm(span=26, adjust=False).mean()
-    macd_hist = float((ema12 - ema26 - (ema12 - ema26).ewm(span=9, adjust=False).mean()).iloc[-1])
+    macd_line = ema12 - ema26
+    macd_hist = float((macd_line - macd_line.ewm(span=9, adjust=False).mean()).iloc[-1])
 
     score = 0
     score += 1 if last > ma20 else -1
     score += 1 if last > ma50 else -1
     score += 1 if macd_hist > 0 else -1
-    if rsi > 55 and rsi < 75:
+    if 55 < rsi < 75:
         score += 1
     elif rsi < 40:
         score -= 1
@@ -268,20 +359,18 @@ def calc_investing_signal(hist: pd.DataFrame) -> str:
 
 
 def analyze_us_institutional_and_options(yf_ticker: str, hist: pd.DataFrame) -> dict:
-    """기관/헤지펀드 포지셔닝(13F 보유율+거래량 매집강도) & 옵션 플로우(PCR, Call/Put Wall, Unusual Vol, IV Skew) 정밀 분석"""
     hf_score = 0
     opt_score = 0
 
-    # 1. 헤지펀드 / 기관 수급 동향
     inst_pct = None
     short_pct = None
+    tk = yf.Ticker(yf_ticker)
     try:
-        tk = yf.Ticker(yf_ticker)
         info = tk.info or {}
         inst_pct = info.get("heldPercentInstitutions")
         short_pct = info.get("shortPercentOfFloat")
     except Exception:
-        tk = yf.Ticker(yf_ticker)
+        pass
 
     vol_ratio = 1.0
     up_down_vol_ratio = 1.0
@@ -295,7 +384,7 @@ def analyze_us_institutional_and_options(yf_ticker: str, hist: pd.DataFrame) -> 
         vol_20 = float(hist["Volume"].tail(20).mean())
         vol_ratio = vol_5 / max(vol_20, 1.0)
 
-    inst_txt = f"기관보유 {inst_pct * 100:.1f}%" if isinstance(inst_pct, (int, float)) else "기관보유 집계중"
+    inst_txt = f"기관보유 {inst_pct * 100:.1f}%" if isinstance(inst_pct, (int, float)) else "기관수급 추적"
     short_txt = f" · 공매도 {short_pct * 100:.1f}%" if isinstance(short_pct, (int, float)) else ""
 
     if up_down_vol_ratio >= 1.25:
@@ -316,7 +405,6 @@ def analyze_us_institutional_and_options(yf_ticker: str, hist: pd.DataFrame) -> 
 
     hf_summary = f"{hf_action} ({inst_txt}{short_txt}, 매집강도 {up_down_vol_ratio:.2f}x)"
 
-    # 2. 옵션 수급 동향 (가까운 2개 만기 합산: Vol PCR, OI PCR, Call Wall, Put Wall, Unusual Call/Put)
     opt_summary = "옵션 체인 미제공"
     try:
         exps = tk.options
@@ -337,18 +425,9 @@ def analyze_us_institutional_and_options(yf_ticker: str, hist: pd.DataFrame) -> 
             vol_pcr = p_vol / max(c_vol, 1.0)
             oi_pcr = p_oi / max(c_oi, 1.0)
 
-            call_wall = (
-                float(calls.loc[calls["openInterest"].fillna(0).idxmax(), "strike"])
-                if not calls.empty and c_oi > 0
-                else 0.0
-            )
-            put_wall = (
-                float(puts.loc[puts["openInterest"].fillna(0).idxmax(), "strike"])
-                if not puts.empty and p_oi > 0
-                else 0.0
-            )
+            call_wall = float(calls.loc[calls["openInterest"].fillna(0).idxmax(), "strike"]) if (not calls.empty and c_oi > 0) else 0.0
+            put_wall = float(puts.loc[puts["openInterest"].fillna(0).idxmax(), "strike"]) if (not puts.empty and p_oi > 0) else 0.0
 
-            # 비정상 거래량(Vol > OI * 1.5) 감지
             unusual_calls = int((calls["volume"].fillna(0) > calls["openInterest"].fillna(0) * 1.5).sum())
             unusual_puts = int((puts["volume"].fillna(0) > puts["openInterest"].fillna(0) * 1.5).sum())
 
@@ -381,7 +460,6 @@ def analyze_us_institutional_and_options(yf_ticker: str, hist: pd.DataFrame) -> 
     except Exception:
         opt_summary = "옵션 체인 일시 제한"
 
-    # 3. 종합 매매시그널 (앞에 'G-' 절대 붙이지 않음)
     total_score = hf_score + opt_score
     if total_score >= 4:
         sig_g = "강력 매수 (기관매집+콜집중)"
@@ -394,25 +472,12 @@ def analyze_us_institutional_and_options(yf_ticker: str, hist: pd.DataFrame) -> 
     else:
         sig_g = "중립 (박스권 관망)"
 
-    return {
-        "hf_trend": hf_summary,
-        "opt_trend": opt_summary,
-        "sig_g": sig_g,
-    }
+    return {"hf_trend": hf_summary, "opt_trend": opt_summary, "sig_g": sig_g}
 
 
 def build_bundle(codes: list[str]) -> dict:
-    end_dt = datetime.now()
-    start_dt = end_dt - timedelta(days=370)
-
-    fx_df = yf.download("KRW=X", start=start_dt, end=end_dt, progress=False, auto_adjust=True)
-    if isinstance(fx_df.columns, pd.MultiIndex):
-        fx_df.columns = fx_df.columns.get_level_values(0)
-    cur_fx = float(fx_df["Close"].dropna().iloc[-1]) if not fx_df.empty else 1425.0
-
-    sp_df = yf.download("^GSPC", start=start_dt, end=end_dt, progress=False, auto_adjust=True)
-    if isinstance(sp_df.columns, pd.MultiIndex):
-        sp_df.columns = sp_df.columns.get_level_values(0)
+    cur_fx, fx_df = fetch_realtime_usdkrw()
+    _, sp_df = download_single_us_df("^GSPC")
 
     stocks = {}
     for raw_code in codes:
@@ -420,45 +485,46 @@ def build_bundle(codes: list[str]) -> dict:
         if not c:
             continue
         is_kr = is_korean_code(c)
-        yf_t, df = download_stock_df(c, start_dt, end_dt)
-        cur_price = float(df["Close"].dropna().iloc[-1]) if (df is not None and not df.empty) else 0.0
 
         if not is_kr:
+            cur_price, df = download_single_us_df(c)
             auto_name = fetch_us_korean_name(c)
-            us_an = analyze_us_institutional_and_options(yf_t, df)
+            us_an = analyze_us_institutional_and_options(c, df)
             inv_sig = calc_investing_signal(df)
-            hf_trend = us_an["hf_trend"]
-            opt_trend = us_an["opt_trend"]
-            g_sig = us_an["sig_g"]
-            kr_flow = {"foreign": "-", "institution": "-", "private_fund": "-"}
+            stocks[c] = {
+                "yf_ticker": c,
+                "auto_name": auto_name,
+                "is_kr": False,
+                "cur_price": cur_price,
+                "hist": df,
+                "hf_trend": us_an["hf_trend"],
+                "opt_trend": us_an["opt_trend"],
+                "g_sig": us_an["sig_g"],
+                "inv_sig": inv_sig,
+                "kr_flow": {"foreign": "-", "institution": "-", "private_fund": "-"},
+            }
         else:
             code6 = clean_kr_code(c)
-            kr_info = fetch_kr_name_and_investor_flow(code6)
-            auto_name = kr_info["name"]
-            hf_trend = "-"
-            opt_trend = "-"
-            g_sig = "-"
-            inv_sig = "-"
-            kr_flow = {
-                "foreign": kr_info["foreign"],
-                "institution": kr_info["institution"],
-                "private_fund": kr_info["private_fund"],
+            kr_res = fetch_kr_stock_bundle(code6)
+            stocks[c] = {
+                "yf_ticker": f"{code6}.KS",
+                "auto_name": kr_res["name"],
+                "is_kr": True,
+                "cur_price": kr_res["cur_price"],
+                "hist": kr_res["hist"],
+                "hf_trend": "-",
+                "opt_trend": "-",
+                "g_sig": "-",
+                "inv_sig": "-",
+                "kr_flow": {
+                    "foreign": kr_res["foreign"],
+                    "institution": kr_res["institution"],
+                    "private_fund": kr_res["private_fund"],
+                },
             }
 
-        stocks[c] = {
-            "yf_ticker": yf_t,
-            "auto_name": auto_name,
-            "is_kr": is_kr,
-            "cur_price": cur_price,
-            "hist": df,
-            "hf_trend": hf_trend,
-            "opt_trend": opt_trend,
-            "g_sig": g_sig,
-            "inv_sig": inv_sig,
-            "kr_flow": kr_flow,
-        }
-
     return {
+        "schema_ver": 3,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "cur_fx": cur_fx,
         "fx_hist": fx_df,
@@ -470,6 +536,7 @@ def build_bundle(codes: list[str]) -> dict:
 def save_cache(bundle: dict):
     os.makedirs(CACHE_DIR, exist_ok=True)
     payload = {
+        "schema_ver": 3,
         "updated_at": bundle["updated_at"],
         "cur_fx": bundle["cur_fx"],
         "fx_hist": bundle["fx_hist"].reset_index().to_json(date_format="iso", orient="split") if bundle["fx_hist"] is not None and not bundle["fx_hist"].empty else None,
@@ -501,4 +568,4 @@ def get_configured_codes() -> list[str]:
 if __name__ == "__main__":
     target_codes = get_configured_codes()
     save_cache(build_bundle(target_codes))
-    print("08:00 cache updated for:", target_codes)
+    print("08:00 cache v3 updated for:", target_codes)
